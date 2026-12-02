@@ -141,7 +141,7 @@ function voiceRoute(p, req, res) {
     req.on('data', (d) => { size += d.length; if (size > 2 * 1024 * 1024) { dead = true; req.destroy(); } else chunks.push(d); });
     req.on('end', () => {
       if (dead) return;
-      voice.stt(Buffer.concat(chunks), String(req.headers['content-type'] || ''), agentLive() ? sttViaAgent : null)
+      voice.stt(Buffer.concat(chunks), String(req.headers['content-type'] || ''), (agentLive() && process.env.AGENT_STT === '1') ? sttViaAgent : null)
         .then((r) => { res.writeHead(200, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify(r)); })
         .catch((e) => { res.writeHead(502, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify({ error: String(e.message || 'err').slice(0, 160) })); });
     });

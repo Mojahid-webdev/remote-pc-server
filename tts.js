@@ -159,7 +159,7 @@ const sayCache = new Map();
 async function say(text, force) {
   text = String(text || '').trim().slice(0, 500);
   if (!text) throw new Error('empty');
-  const order = force && PROV[force] ? [force] : (env('TTS_ORDER') || 'edge,gemini,sarvam,google').split(',').map((x) => x.trim()).filter((x) => PROV[x]);
+  const order = force && PROV[force] ? [force] : (env('TTS_ORDER') || 'google,sarvam,edge,gemini').split(',').map((x) => x.trim()).filter((x) => PROV[x]);
   if (!force && !order.includes('edge')) order.push('edge');
   const errs = [];
   for (const name of order) {
@@ -186,7 +186,7 @@ async function say(text, force) {
 module.exports = {
   getAudio, say, DEFAULT_VOICE,
   status: () => ({ month: meter.month, googleChars: meter.google, googleCap: GOOGLE_FREE_CAP,
-    order: env('TTS_ORDER') || 'edge,gemini,sarvam,google', errors: tErrs.slice(),
+    order: env('TTS_ORDER') || 'google,sarvam,edge,gemini', errors: tErrs.slice(),
     resting: [...rest].filter(([, t]) => t > Date.now()).map(([n]) => n),
     keys: { gemini: !!geminiKey(), google: !!googleKey(), sarvam: !!sarvamKey(), deepgram: !!deepgramKey() } }),
 };

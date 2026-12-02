@@ -815,13 +815,13 @@ function jcReply(m) {
   if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
   const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
   if (turn) { turn.ai = Math.round(performance.now() - turn.t0); turn.agentMs = m.ms || 0; }
-  const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') { hfSpeaking = true; hfSpeakT = Date.now(); }
+  const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') { hfSpeaking = true; hfSpeakT = Date.now(); if (sr) srStop(); }
   if (cfg.jcSpeak || talk) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say, turn); return; }
   hfSpeaking = false;
   if (turn && turn.stt) vLog(turn, null);
 }
 let jcAudio = null;
-function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; }, 300); }
+function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; micMode(); }, 300); }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
 const SAY_CACHE = 'jc-say-v1';
@@ -914,13 +914,14 @@ function jcIsOpen() { return !$('#sheetJC').hidden; }
 function openJC(auto) {
   if (jcIsOpen()) return;
   jcAutoOpened = !!auto;
-  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
+  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcStt')) $('#jcStt').value = cfg.sttEngine || 'phone'; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
   if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
   applyJcChat();
   if (!auto && !hfOn) handsFree(true, true);
 }
 let jcAutoOpened = false;
 $('#btnJC').addEventListener('click', () => openJC(false));
+$('#jcStt') && $('#jcStt').addEventListener('change', (e) => { cfg.sttEngine = e.target.value; saveCfg(); micMode(); });
 $('#jcAuto') && $('#jcAuto').addEventListener('change', (e) => {
   cfg.jcAuto = e.target.checked; saveCfg();
   if (cfg.jcAuto) { if (!hfOn) handsFree(true, false); } else if (!jcIsOpen()) handsFree(false);
@@ -951,18 +952,54 @@ const LEAD_WAKE = /^\s*(hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)?
 const SLEEP = /^\s*(na|nah|no|thik ache|thik achee|ok thik ache|ar kichu na|ar lagbe na|pore|pore koro|pore korbo|bas|baki pore|ghumao|stop|chup|thanks|thank you|na thak|lagbe na|না|নাহ|ঠিক আছে|আর কিছু না|আর লাগবে না|পরে|বাস|ঘুমাও|থাক|লাগবে না)\s*$/i;
 
 function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); b.classList.toggle('busy', !!vadBusy); } }
-function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); openJC(true); if (greet) jcLocal(greet); }
+function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); openJC(true); micMode(); if (greet) jcLocal(greet); }
 function hfSleep(msg) {
-  hfAwake = false; hfSetDot(); if (msg) jcLocal(msg);
+  hfAwake = false; hfSetDot(); micMode(); if (msg) jcLocal(msg);
   if (jcAutoOpened) setTimeout(() => { if (!hfAwake && jcIsOpen() && jcAutoOpened) closeJC(); }, 2500);
 }
 function closeJC() { $('#sheetJC').hidden = true; jcAutoOpened = false; if (!cfg.jcAuto) handsFree(false); }
 function handsFree(on, awake) {
   cfg.jcTalk = on; saveCfg(); $('#jcTalk').checked = on;
-  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); startRec(); if (awake) jcAdd('jc', 'Ha bolo Mojahid, shunchi.'); }
-  else { hfOn = false; hfAwake = false; stopRec(); }
+  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); micMode(); if (awake) jcAdd('jc', 'Ha bolo Mojahid, shunchi.'); }
+  else { hfOn = false; hfAwake = false; srStop(); stopRec(); }
   hfSetDot();
 }
+/* ===== awake: phone's own Google Bangla recognizer (fast, live text). asleep: cloud recorder listens for "Hey JC" ===== */
+const SRC = window.SpeechRecognition || window.webkitSpeechRecognition;
+let sr = null, srWant = false, srT0 = 0;
+function usePhoneSR() { return !!SRC && cfg.sttEngine !== 'cloud'; }
+function micMode() {
+  if (!hfOn || document.visibilityState !== 'visible') { srStop(); stopRec(); return; }
+  if (hfAwake && usePhoneSR()) {
+    stopRec();
+    if (hfSpeaking) srStop(); else srStart();
+  } else { srStop(); startRec(); }
+}
+function srStart() {
+  srWant = true;
+  if (sr) return;
+  const r = new SRC();
+  r.lang = cfg.jcLang === 'en-US' ? 'en-US' : 'bn-BD';
+  r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+  const inp = $('#jcIn');
+  r.onstart = () => { srT0 = performance.now(); hfSetDot(); };
+  r.onresult = (e) => {
+    let fin = '', mid = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (mid += e.results[i][0].transcript));
+    if (mid && inp) inp.value = mid;
+    if (fin) {
+      if (inp) inp.value = '';
+      const t = fin.trim();
+      if (t && !jcIsEcho(t)) { vNext = { ms: 0, srv: 0, sec: Math.round((performance.now() - srT0) / 100) / 10, model: 'phone' }; onHeard(t); }
+    }
+  };
+  r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { cfg.sttEngine = 'cloud'; saveCfg(); toast('Phone recognizer blocked, cloud STT use korchi', 2500); } };
+  r.onend = () => { sr = null; hfSetDot(); if (srWant) setTimeout(() => { if (srWant && !sr) micMode(); }, 150); };
+  sr = r;
+  try { r.start(); } catch { sr = null; }
+}
+function srStop() { srWant = false; if (sr) { try { sr.abort(); } catch {} sr = null; } }
+
 /* ===== cloud STT: phone records, relay -> Groq Whisper (bn). Simple energy VAD with 300 ms pre-roll, WAV 16 kHz ===== */
 let mic = null; // { stream, ctx, node, src }
 let vadBusy = false;
@@ -987,7 +1024,7 @@ async function startRec() {
     let e = 0;
     for (let i = 0; i < n; i++) { const v = x[Math.floor(i * step)]; y[i] = v; e += v * v; }
     const rms = Math.sqrt(e / Math.max(1, n));
-    if (hfSpeaking && Date.now() - hfSpeakT > 25000) hfSpeaking = false; // a lost 'ended' event must not deafen JC
+    if (hfSpeaking && Date.now() - hfSpeakT > 25000) { hfSpeaking = false; setTimeout(micMode, 0); } // a lost 'ended' event must not deafen JC
     const blocked = hfSpeaking || vadBusy || (Date.now() - jcSpeakEnd < 400);
     const thr = Math.max(0.012, noise * 3.2);
     if (!rec) {
@@ -1084,7 +1121,7 @@ function applyJcChat() {
 /* ================= sheets ================= */
 function openSheet(id) { $('#sheet' + id).hidden = false; }
 function closeSheets() {
-  hfAwake = false; jcAutoOpened = false; if (cfg.jcAuto === false) { hfOn = false; stopRec(); } hfSetDot();
+  hfAwake = false; jcAutoOpened = false; if (cfg.jcAuto === false) { hfOn = false; } micMode(); hfSetDot();
   try { speechSynthesis.cancel(); } catch {} $$('.sheet').forEach((s) => { s.hidden = true; }); disarm(); }
 $$('.sheet [data-close]').forEach((el) => el.addEventListener('click', closeSheets));
 $('#btnPower').addEventListener('click', () => openSheet('Power'));
@@ -1163,8 +1200,7 @@ async function keepAwake() {
   } } catch {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') { if (mic) stopRec(); }
-  else if (hfOn && !mic) startRec();
+  micMode();
   if (document.visibilityState === 'visible') {
     keepAwake();
     if (token && (!ws || ws.readyState > 1)) { retry = 1000; connect(); }
