@@ -96,6 +96,7 @@ function onMsg(m) {
         pingTimer = setInterval(() => tx({ t: 'ping', ts: performance.now() }), 3000);
         tx({ t: 'ping', ts: performance.now() });
         renderStatus(); sendView();
+        if (cfg.jcAuto !== false && !hfOn) handsFree(true, false);
       }
       break;
     case 'pong': lat = Math.round(performance.now() - m.ts); renderStatus(); break;
@@ -163,17 +164,32 @@ function sendView() {
   if (want) {
     const q = QUAL[cfg.qual] || QUAL[1];
     const mv = !!(document.fullscreenElement || document.webkitFullscreenElement);
-    tx({ t: 'view', on: true, z: 1, auto: false, w: mv ? Math.max(q.w, 1280) : q.w, q: mv ? Math.max(q.q, 62) : q.q, fps: mv ? 20 : q.fps, lc: loupeCrop(), sid });
+    tx({ t: 'view', on: true, z: 1, auto: false, w: mv ? Math.max(q.w, 1280) : q.w, q: mv ? Math.max(q.q, 62) : q.q, fps: mv ? 20 : q.fps, lc: loupeCrop(), d: detailRegion(), sid });
   } else if (wasViewing) {
     tx({ t: 'view', on: false });
   }
   wasViewing = want;
 }
 setInterval(sendView, 2000);
+/* zoomed in: ask the PC for a sharp crop of exactly the visible part (screen px), sized to the phone's real pixels */
+function detailRegion() {
+  if (vz <= 1.01 || !frame || !reg) return null;
+  const W = cv.width, H = cv.height;
+  const s = Math.min(W / frame.width, H / frame.height);
+  const dw = frame.width * s, dh = frame.height * s, ox = (W - dw) / 2, oy = (H - dh) / 2;
+  const toS = (X, Y) => { const x = (X - vpx) / vz, y = (Y - vpy) / vz; return [reg.rx + ((x - ox) / dw) * reg.rw, reg.ry + ((y - oy) / dh) * reg.rh]; };
+  let [x0, y0] = toS(0, 0), [x1, y1] = toS(W, H);
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
+  x1 = Math.min(reg.sw, Math.ceil(x1)); y1 = Math.min(reg.sh, Math.ceil(y1));
+  if (x1 - x0 < 32 || y1 - y0 < 32) return null;
+  return [x0, y0, x1 - x0, y1 - y0, Math.min(1800, Math.round(W))];
+}
+let svT = 0;
+function sendViewSoon() { if (svT) return; svT = setTimeout(() => { svT = 0; sendView(); }, 120); }
 
 function clearScreen() {
   try { frame && frame.close && frame.close(); } catch {}
-  frame = null; reg = null; cur = null; disp = null; latest = null; loupeImg = null; dirty = true;
+  frame = null; reg = null; cur = null; disp = null; latest = null; loupeImg = null; detailImg = null; dirty = true;
   updateEmpty();
 }
 function updateEmpty() {
@@ -191,6 +207,7 @@ function onFrame(buf) {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < 24) return;
   const dv = new DataView(buf);
   if (dv.getUint8(0) === 0x4c) return onLoupe(buf); // 'L' = zoom-circle crop
+  if (dv.getUint8(0) === 0x44) return onDetail(buf); // 'D' = sharp crop of the zoomed area
   if (dv.getUint8(0) !== 0x46) return; // 'F'
   const ver = dv.getUint8(1); // '1' = 18-byte header, '2' = 22-byte header with cursor at capture time
   if (ver !== 0x31 && ver !== 0x32) return;
@@ -205,6 +222,24 @@ function onFrame(buf) {
     jpg: buf.slice(hl),
   };
   decode();
+}
+let detailImg = null, detailBusy = false, detailLatest = null;
+function onDetail(buf) {
+  const dv = new DataView(buf);
+  detailLatest = { rx: dv.getUint16(6, true), ry: dv.getUint16(8, true), rw: dv.getUint16(10, true) || 1, rh: dv.getUint16(12, true) || 1, jpg: buf.slice(18) };
+  if (detailBusy) return;
+  detailBusy = true;
+  (async () => {
+    while (detailLatest) {
+      const f = detailLatest; detailLatest = null;
+      try {
+        const bmp = await createImageBitmap(new Blob([f.jpg], { type: 'image/jpeg' }));
+        try { detailImg && detailImg.bmp.close && detailImg.bmp.close(); } catch {}
+        detailImg = vz > 1.01 ? { bmp, rx: f.rx, ry: f.ry, rw: f.rw, rh: f.rh } : null; dirty = true;
+      } catch {}
+    }
+    detailBusy = false;
+  })();
 }
 let loupeImg = null, loupeBusy = false, loupeLatest = null;
 function onLoupe(buf) {
@@ -273,6 +308,10 @@ function render() {
   cx2.translate(vpx, vpy); cx2.scale(vz, vz);
   cx2.imageSmoothingQuality = 'high';
   cx2.drawImage(frame, ox, oy, dw, dh);
+  if (vz > 1.01 && detailImg) {
+    const d = detailImg;
+    cx2.drawImage(d.bmp, ox + ((d.rx - reg.rx) / reg.rw) * dw, oy + ((d.ry - reg.ry) / reg.rh) * dh, (d.rw / reg.rw) * dw, (d.rh / reg.rh) * dh);
+  }
   if (disp) {
     const px = ox + ((disp.x - reg.rx) / reg.rw) * dw, py = oy + ((disp.y - reg.ry) / reg.rh) * dh;
     const qx = Math.min(Math.max(px, ox + 2), ox + dw - 2), qy = Math.min(Math.max(py, oy + 2), oy + dh - 2);
@@ -305,6 +344,8 @@ function loop() {
   if (!dirty) return;
   dirty = false;
   render(); renderView();
+  const key = vz > 1.01 ? Math.round(vz * 20) + ':' + Math.round(vpx / 8) + ':' + Math.round(vpy / 8) : '1';
+  if (key !== loop.vk) { loop.vk = key; if (vz <= 1.01) detailImg = null; sendViewSoon(); }
 }
 setInterval(() => { $('#hFps').textContent = fpsCount + ' FPS'; fpsCount = 0; }, 1000);
 if (window.ResizeObserver) new ResizeObserver(sizeCanvas).observe($('#scrBox'));
@@ -780,7 +821,7 @@ function jcReply(m) {
   if (turn && turn.stt) vLog(turn, null);
 }
 let jcAudio = null;
-function jcSpeakDone() { jcSpeakEnd = Date.now(); setTimeout(() => { hfSpeaking = false; }, 300); }
+function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; }, 300); }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
 const SAY_CACHE = 'jc-say-v1';
@@ -865,11 +906,20 @@ function jcFillVoices() {
 try { speechSynthesis.addEventListener('voiceschanged', jcFillVoices); } catch {}
 function jcTalkNext() { /* legacy no-op: hands-free engine handles continuous listening */ }
 function jcRenderLang() { $('#jcLang').textContent = cfg.jcLang === 'en-US' ? 'EN' : 'BN'; }
-$('#btnJC').addEventListener('click', () => {
-  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
+function jcIsOpen() { return !$('#sheetJC').hidden; }
+function openJC(auto) {
+  if (jcIsOpen()) return;
+  jcAutoOpened = !!auto;
+  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
   if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
   applyJcChat();
-  if (cfg.jcTalk) handsFree(true, false);
+  if (!auto && !hfOn) handsFree(true, true);
+}
+let jcAutoOpened = false;
+$('#btnJC').addEventListener('click', () => openJC(false));
+$('#jcAuto') && $('#jcAuto').addEventListener('change', (e) => {
+  cfg.jcAuto = e.target.checked; saveCfg();
+  if (cfg.jcAuto) { if (!hfOn) handsFree(true, false); } else if (!jcIsOpen()) handsFree(false);
 });
 $('#jcForm').addEventListener('submit', (e) => { e.preventDefault(); jcSend(jcIn.value); jcIn.value = ''; });
 $('#jcChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) jcSend(b.dataset.q); });
@@ -895,11 +945,15 @@ const WAKE = /(^|[^a-z])(hey|hi|hello|ok|okay|jc|jesi|jeshi|jisi|shono|shuno|lis
 const SLEEP = /^\s*(na|nah|no|thik ache|thik achee|ok thik ache|ar kichu na|ar lagbe na|pore|pore koro|pore korbo|bas|baki pore|ghumao|stop|chup|thanks|thank you|na thak|lagbe na|না|নাহ|ঠিক আছে|আর কিছু না|আর লাগবে না|পরে|বাস|ঘুমাও|থাক|লাগবে না)\s*$/i;
 
 function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); b.classList.toggle('busy', !!vadBusy); } }
-function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); if (greet) jcLocal(greet); }
-function hfSleep(msg) { hfAwake = false; hfSetDot(); if (msg) jcLocal(msg); }
+function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); openJC(true); if (greet) jcLocal(greet); }
+function hfSleep(msg) {
+  hfAwake = false; hfSetDot(); if (msg) jcLocal(msg);
+  if (jcAutoOpened) setTimeout(() => { if (!hfAwake && jcIsOpen() && jcAutoOpened) closeJC(); }, 2500);
+}
+function closeJC() { $('#sheetJC').hidden = true; jcAutoOpened = false; if (!cfg.jcAuto) handsFree(false); }
 function handsFree(on, awake) {
   cfg.jcTalk = on; saveCfg(); $('#jcTalk').checked = on;
-  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); startRec(); jcAdd('jc', awake ? 'Ha bolo Mojahid, shunchi.' : 'Mic chalu. "Hey JC" bolo.'); }
+  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); startRec(); if (awake) jcAdd('jc', 'Ha bolo Mojahid, shunchi.'); }
   else { hfOn = false; hfAwake = false; stopRec(); }
   hfSetDot();
 }
@@ -945,6 +999,10 @@ async function startRec() {
     }
   };
   src.connect(node); node.connect(ctx.destination);
+  if (ctx.state === 'suspended') {
+    const go = () => { try { ctx.resume(); } catch {} document.removeEventListener('pointerdown', go, true); };
+    document.addEventListener('pointerdown', go, true);
+  }
   mic = { stream, ctx, node, src };
   hfSetDot();
 }
@@ -996,9 +1054,12 @@ function onHeard(t) {
   jcSend(q);
 }
 // auto-sleep after 45s of silence while awake
-setInterval(() => { if (hfOn && hfAwake && Date.now() - hfIdle > 45000) hfSleep('Onek khon chup, ami sleep-e gelam. "JC" bolle abar jagbo.'); }, 5000);
+setInterval(() => {
+  if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 20000 : 45000))
+    hfSleep(jcAutoOpened ? '' : 'Onek khon chup, ami sleep-e gelam. "Hey JC" bolle abar jagbo.');
+}, 2000);
 $('#jcTalk').addEventListener('change', (e) => handsFree(e.target.checked));
-$('#jcMic').addEventListener('click', () => handsFree(!hfOn, true));
+$('#jcMic').addEventListener('click', () => { if (hfOn && !hfAwake) { hfWake('Ha bolo Mojahid.'); return; } handsFree(!hfOn, true); });
 $('#jcHideChat') && $('#jcHideChat').addEventListener('click', () => {
   cfg.jcHideChat = !cfg.jcHideChat; saveCfg(); applyJcChat();
 });
@@ -1011,7 +1072,7 @@ function applyJcChat() {
 /* ================= sheets ================= */
 function openSheet(id) { $('#sheet' + id).hidden = false; }
 function closeSheets() {
-  hfOn = false; hfAwake = false; stopRec(); try { if (jcAudio && jcAudio.pause) jcAudio.pause(); } catch {}
+  hfAwake = false; jcAutoOpened = false; if (cfg.jcAuto === false) { hfOn = false; stopRec(); } hfSetDot();
   try { speechSynthesis.cancel(); } catch {} $$('.sheet').forEach((s) => { s.hidden = true; }); disarm(); }
 $$('.sheet [data-close]').forEach((el) => el.addEventListener('click', closeSheets));
 $('#btnPower').addEventListener('click', () => openSheet('Power'));
@@ -1090,6 +1151,8 @@ async function keepAwake() {
   } } catch {}
 }
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') { if (mic) stopRec(); }
+  else if (hfOn && !mic) startRec();
   if (document.visibilityState === 'visible') {
     keepAwake();
     if (token && (!ws || ws.readyState > 1)) { retry = 1000; connect(); }
