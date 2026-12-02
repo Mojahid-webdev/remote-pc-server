@@ -946,6 +946,8 @@ let hfSpeakT = 0, hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
 // wake: "jc", "hey jc", "hey", "shono", "ekta kaj", or addressing it
 const WAKE = /(^|[^a-z])(hey|hi|hello|ok|okay|jc|jesi|jeshi|jisi|shono|shuno|listen|ekta kaj|kaj koro)([^a-z]|$)|একটা কাজ|কাজ করো|শোনো|শুনো|হেই|জেসি|জিসি|যেসি|জেছি|জয়সি|জে\s?সি/i;
 // sleep: user is done / defers
+const WAKE_ONLY = /^\s*(hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)?\s*(jc|j c|jesi|jeshi|jisi|জেসি|জিসি|যেসি|জেছি|জয়সি|জে সি)?[\s,.!?।]*$/i;
+const LEAD_WAKE = /^\s*(hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)?[\s,.!?।]*(jc|j c|jesi|jeshi|jisi|জেসি|জিসি|যেসি|জেছি|জয়সি|জে সি)?[\s,.!?।]*/i;
 const SLEEP = /^\s*(na|nah|no|thik ache|thik achee|ok thik ache|ar kichu na|ar lagbe na|pore|pore koro|pore korbo|bas|baki pore|ghumao|stop|chup|thanks|thank you|na thak|lagbe na|না|নাহ|ঠিক আছে|আর কিছু না|আর লাগবে না|পরে|বাস|ঘুমাও|থাক|লাগবে না)\s*$/i;
 
 function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); b.classList.toggle('busy', !!vadBusy); } }
@@ -1047,15 +1049,16 @@ async function sendClip(chunks, sec) {
 function onHeard(t) {
   if (!hfAwake) {
     if (WAKE.test(t)) {
-      const rest = t.replace(WAKE, '').replace(/^[\s,.!?।]+/, '').trim();
-      if (rest.length >= 3 && !SLEEP.test(rest)) { hfWake(''); jcSend(rest); }
+      const rest = WAKE_ONLY.test(t) ? '' : t.replace(LEAD_WAKE, '').trim();
+      if (rest.length >= 3 && !SLEEP.test(rest) && !WAKE_ONLY.test(rest)) { hfWake(''); jcSend(rest); }
       else { vNext = null; hfWake('Ha bolo Mojahid.'); }
     } else { vNext = null; if (t.length < 40) toast('শুনেছি: ' + t, 1500); }
     return;
   }
   if (SLEEP.test(t)) { vNext = null; hfSleep('Okay, ami sleep-e gelam. Dorkar hole "Hey JC" bolo.'); return; }
+  if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('Ha bolo Mojahid, shunchi.'); return; } // only my name: never send it to the AI
   hfIdle = Date.now();
-  const q = t.replace(/^\s*(hey\s*)?(jc|jesi|jeshi|jisi|জেসি|জিসি)\b/i, '').trim() || t;
+  const q = t.replace(LEAD_WAKE, '').trim() || t;
   jcSend(q);
 }
 // auto-sleep after 45s of silence while awake

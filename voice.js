@@ -149,13 +149,14 @@ async function toSpeak(text) {
   const raw = cleanForTts(String(text || '').split('\n')[0]).slice(0, 400);
   if (!raw) return { speak: '', ms: 0, via: 'empty' };
   const latin = (raw.match(/[A-Za-z]/g) || []).length;
-  if (latin === 0) return { speak: bnDigits(raw), ms: 0, via: 'as-is' };
+  const bangla = (raw.match(/[\u0980-\u09FF]/g) || []).length;
+  if (latin === 0 || bangla > latin) return { speak: bnDigits(raw), ms: 0, via: 'as-is' }; // already Bangla (a few English names are fine)
   const hit = cget(raw);
   if (hit) return { speak: hit, ms: 0, via: 'cache' };
   const key = groqKey();
   if (!key) return { speak: raw, ms: 0, via: 'no-key' };
   const t0 = Date.now();
-  for (const model of ['llama-3.1-8b-instant', 'openai/gpt-oss-20b']) {
+  for (const model of (env('BN_MODELS') || 'openai/gpt-oss-20b,llama-3.3-70b-versatile').split(',')) {
     try {
       const body = Buffer.from(JSON.stringify({ model, temperature: 0.2, max_tokens: 160,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
