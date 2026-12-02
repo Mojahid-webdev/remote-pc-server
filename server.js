@@ -35,7 +35,7 @@ function tokenOk(t) {
 const FLAT = !fs.existsSync(path.join(__dirname, 'public'));
 const PUBLIC = FLAT ? __dirname : path.join(__dirname, 'public');
 const SERVE_EXT = new Set(['.html', '.js', '.css', '.webmanifest', '.png', '.svg', '.ico']);
-const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'voice.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
+const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'edge-gec.js', 'voice.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

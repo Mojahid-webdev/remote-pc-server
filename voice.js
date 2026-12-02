@@ -48,7 +48,54 @@ function multipart(fields, file) {
   return { body: Buffer.concat(parts), type: 'multipart/form-data; boundary=' + b };
 }
 
+/* Gemini hears mixed Bangla+English far better than Whisper (English words stay English: "Chrome open koro").
+   Runs in parallel with Whisper; Gemini wins if it answers within GEM_WAIT ms. Env: GEMINI_KEY, GEMINI_STT_MODEL. */
+const errs = [];
+function noteErr(where, e) { errs.push(new Date().toISOString().slice(11, 19) + ' ' + where + ': ' + String(e && e.message || e).slice(0, 140)); if (errs.length > 8) errs.shift(); }
+const GEM_PROMPT = 'Transcribe this short voice command exactly as spoken. The speaker is from Bangladesh and mixes Bangla with English. ' +
+  'Write Bangla words in Bangla script. Write English words (app names, tech words, verbs like open/close/search) in English letters, ' +
+  'e.g. "Chrome open করো", "Elementor-এ header টা edit করো". Names: JC, Mojahid, Kawsar, Oloom, Digitalhark. ' +
+  'Output only the transcript, no quotes. If there is no clear human speech, output nothing.';
+async function sttGemini(buf, type) {
+  const key = env('GEMINI_KEY');
+  if (!key) throw new Error('no key');
+  const models = (env('GEMINI_STT_MODEL') || 'gemini-flash-lite-latest,gemini-flash-latest').split(',');
+  let last;
+  for (const m of models) {
+    try {
+      const body = Buffer.from(JSON.stringify({
+        contents: [{ parts: [{ text: GEM_PROMPT }, { inlineData: { mimeType: type, data: buf.toString('base64') } }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 200, thinkingConfig: { thinkingBudget: 0 } },
+      }));
+      const out = await request('POST', 'https://generativelanguage.googleapis.com/v1beta/models/' + m.trim() + ':generateContent', body,
+        { 'x-goog-api-key': key, 'content-type': 'application/json' }, 5000);
+      const j = JSON.parse(out.toString('utf8'));
+      const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+      return { text: parts.map((p) => p.text || '').join(' ').replace(/\s+/g, ' ').trim(), model: m.trim() };
+    } catch (e) { last = e; if (e.code === 401 || e.code === 403) break; }
+  }
+  throw last || new Error('gemini stt fail');
+}
+
 async function stt(buf, mime) {
+  const type0 = /mp4|aac|m4a/.test(mime) ? 'audio/mp4' : /ogg/.test(mime) ? 'audio/ogg' : /wav/.test(mime) ? 'audio/wav' : 'audio/webm';
+  const t0 = Date.now();
+  const wait = parseInt(env('GEM_WAIT') || '3500', 10);
+  const gem = env('GEMINI_KEY') && env('STT_ENGINE') !== 'whisper'
+    ? sttGemini(buf, type0).catch((e) => { noteErr('gemini-stt', e); return null; }) : Promise.resolve(null);
+  const whi = sttWhisper(buf, mime).catch((e) => { noteErr('whisper', e); return null; });
+  const g = await Promise.race([gem, new Promise((r) => setTimeout(() => r(undefined), wait))]);
+  if (g && typeof g.text === 'string') {
+    let text = g.text.slice(0, 300);
+    if (HALLU.test(text)) text = '';
+    return { text, model: g.model, ms: Date.now() - t0 };
+  }
+  const w = await whi;
+  if (w) return { ...w, ms: Date.now() - t0 };
+  throw new Error('stt fail: ' + (errs[errs.length - 1] || 'err'));
+}
+
+async function sttWhisper(buf, mime) {
   const key = groqKey();
   if (!key) throw new Error('GROQ_KEY nei');
   const type = /mp4|aac|m4a/.test(mime) ? 'audio/mp4' : /ogg/.test(mime) ? 'audio/ogg' : /wav/.test(mime) ? 'audio/wav' : 'audio/webm';
@@ -125,4 +172,4 @@ async function toSpeak(text) {
   return { speak: raw, ms: Date.now() - t0, via: 'fallback-raw' };
 }
 
-module.exports = { stt, toSpeak, bnDigits, status: () => ({ groq: !!groqKey(), cached: cache.size }) };
+module.exports = { stt, toSpeak, bnDigits, noteErr, status: () => ({ groq: !!groqKey(), gemini: !!env('GEMINI_KEY'), cached: cache.size, errors: errs.slice() }) };

@@ -815,7 +815,7 @@ function jcReply(m) {
   if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
   const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
   if (turn) { turn.ai = Math.round(performance.now() - turn.t0); turn.agentMs = m.ms || 0; }
-  const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') hfSpeaking = true;
+  const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') { hfSpeaking = true; hfSpeakT = Date.now(); }
   if (cfg.jcSpeak || talk) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say, turn); return; }
   hfSpeaking = false;
   if (turn && turn.stt) vLog(turn, null);
@@ -831,7 +831,7 @@ async function sayAudio(text, force) {
   const t0 = performance.now();
   let c = null;
   try { c = await caches.open(SAY_CACHE); const hit = await c.match(url); if (hit) return { blob: await hit.blob(), ms: 0, prov: 'cache', bn: 0, total: Math.round(performance.now() - t0) }; } catch {}
-  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined });
   if (!r.ok) throw new Error('say ' + r.status);
   const blob = await r.blob();
   const info = { blob, ms: +r.headers.get('x-tts-ms') || 0, bn: +r.headers.get('x-bn-ms') || 0, prov: r.headers.get('x-tts-provider') || '?',
@@ -858,7 +858,8 @@ function jcSpeak(text, turn) {
     a.onerror = () => { jcAudio = null; jcSpeakPhone(text); };
     a.play().catch(() => { jcAudio = null; jcSpeakPhone(text); });
     if (turn) vLog(turn, info);
-  }).catch(() => { if (jcAudio === my) { jcAudio = null; jcSpeakPhone(text); } if (turn && turn.stt) vLog(turn, null); });
+  }).catch((e) => { const st = $('#jcVStat'); if (st) st.textContent = 'Server voice fail: ' + e.message + ' (phone voice)';
+    if (jcAudio === my) { jcAudio = null; jcSpeakPhone(text); } if (turn && turn.stt) vLog(turn, null); });
 }
 /* one log line per voice turn, written by the PC agent into agent.log */
 function vLog(turn, info) {
@@ -879,8 +880,9 @@ function jcSpeakPhone(sp) {
     u.lang = isBn ? 'bn-BD' : (cfg.jcLang === 'en-US' ? 'en-US' : 'en-IN');
     const v = jcPickVoice(isBn);
     if (v) { u.voice = v; u.lang = v.lang; }
-    u.onend = jcSpeakDone;
-    u.onerror = jcSpeakDone;
+    let done = false; const fin = () => { if (!done) { done = true; jcSpeakDone(); } };
+    u.onend = fin; u.onerror = fin;
+    setTimeout(fin, 1500 + sp.length * 110);
     speechSynthesis.speak(u);
   } catch { hfSpeaking = false; }
 }
@@ -938,7 +940,7 @@ $('#jcVoiceTest') && $('#jcVoiceTest').addEventListener('click', async () => {
 });
 
 /* ===== hands-free voice: mic stays on; a name/greeting wakes, "na/pore/thik ache" sleeps ===== */
-let hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
+let hfSpeakT = 0, hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
 // wake: "jc", "hey jc", "hey", "shono", "ekta kaj", or addressing it
 const WAKE = /(^|[^a-z])(hey|hi|hello|ok|okay|jc|jesi|jeshi|jisi|shono|shuno|listen|ekta kaj|kaj koro)([^a-z]|$)|একটা কাজ|কাজ করো|শোনো|শুনো|হেই|জেসি|জিসি|জে\s?সি/i;
 // sleep: user is done / defers
@@ -981,6 +983,7 @@ async function startRec() {
     let e = 0;
     for (let i = 0; i < n; i++) { const v = x[Math.floor(i * step)]; y[i] = v; e += v * v; }
     const rms = Math.sqrt(e / Math.max(1, n));
+    if (hfSpeaking && Date.now() - hfSpeakT > 25000) hfSpeaking = false; // a lost 'ended' event must not deafen JC
     const blocked = hfSpeaking || vadBusy || (Date.now() - jcSpeakEnd < 400);
     const thr = Math.max(0.012, noise * 3.2);
     if (!rec) {
@@ -1029,7 +1032,7 @@ async function sendClip(chunks, sec) {
   vadBusy = true; hfSetDot();
   const t0 = performance.now();
   try {
-    const r = await fetch('/stt', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'content-type': 'audio/wav' }, body: toWav(chunks) });
+    const r = await fetch('/stt', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'content-type': 'audio/wav' }, body: toWav(chunks), signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { toast('STT: ' + (j.error || r.status), 3000); return; }
     const t = (j.text || '').trim();

@@ -3,6 +3,7 @@
  * Returns an MP3 Buffer for the given text + voice. Implements the Sec-MS-GEC token. */
 const crypto = require('crypto');
 const WebSocket = require('ws');
+const gec = require('./edge-gec');
 
 const TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const WIN_EP = 'https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=' + TRUSTED_TOKEN;
@@ -27,12 +28,14 @@ function ssml(text, voice, rate, pitch) {
 
 function synthesize(text, { voice = 'bn-BD-PradeepNeural', rate = '+0%', pitch = '+0%', timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    const url = WIN_EP + '&Sec-MS-GEC=' + gecToken() + '&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=' + connId();
+    const url = WIN_EP + '&ConnectionId=' + connId() + '&Sec-MS-GEC=' + gec.secMsGec() + '&Sec-MS-GEC-Version=' + gec.VERSION;
     const ws = new WebSocket(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
+        'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${gec.MAJOR}.0.0.0 Safari/537.36 Edg/${gec.MAJOR}.0.0.0`,
         Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
         Pragma: 'no-cache', 'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'gzip, deflate, br, zstd', 'Accept-Language': 'en-US,en;q=0.9',
+        Cookie: 'muid=' + crypto.randomBytes(16).toString('hex').toUpperCase() + ';',
       },
     });
     const chunks = [];
