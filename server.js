@@ -109,6 +109,18 @@ const server = http.createServer((req, res) => {
   });
 });
 
+/* PC agent transcribes with Gemini (allowed from Bangladesh); answer comes back as 'sttr' */
+const sttWait = new Map();
+function sttViaAgent(buf, mime) {
+  return new Promise((resolve, reject) => {
+    if (!agentLive()) return reject(new Error('pc offline'));
+    const id = crypto.randomBytes(6).toString('hex');
+    const t = setTimeout(() => { sttWait.delete(id); reject(new Error('pc timeout')); }, 6500);
+    sttWait.set(id, (m) => { clearTimeout(t); sttWait.delete(id); m.ok ? resolve({ text: str(m.text, 300), model: 'pc:' + str(m.model, 40) }) : reject(new Error('pc: ' + str(m.err, 80))); });
+    sendJSON(agent, { t: 'stt', id, mime, b64: buf.toString('base64') });
+  });
+}
+
 /* ---------- voice: /stt (POST audio) and /say (GET text -> Bangla speech). Token in the Authorization header only ---------- */
 const vRate = { n: 0, t: 0 };
 function voiceRoute(p, req, res) {
@@ -129,7 +141,7 @@ function voiceRoute(p, req, res) {
     req.on('data', (d) => { size += d.length; if (size > 2 * 1024 * 1024) { dead = true; req.destroy(); } else chunks.push(d); });
     req.on('end', () => {
       if (dead) return;
-      voice.stt(Buffer.concat(chunks), String(req.headers['content-type'] || ''))
+      voice.stt(Buffer.concat(chunks), String(req.headers['content-type'] || ''), agentLive() ? sttViaAgent : null)
         .then((r) => { res.writeHead(200, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify(r)); })
         .catch((e) => { res.writeHead(502, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify({ error: String(e.message || 'err').slice(0, 160) })); });
     });
@@ -307,6 +319,11 @@ function route(ws, msg, raw) {
     if (msg.t === 'clip') {
       const out = { t: 'clip', text: str(msg.text, 30000) };
       return phones.forEach((p) => sendJSON(p, out));
+    }
+    if (msg.t === 'sttr') {
+      const f = sttWait.get(str(msg.id, 40));
+      if (f) f(msg);
+      return;
     }
     if (msg.t === 'jcr') {
       const out = { t: 'jcr', id: str(msg.id, 40), ok: !!msg.ok, say: str(msg.say, 600), ms: Number(msg.ms) || 0 };

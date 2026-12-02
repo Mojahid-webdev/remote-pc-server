@@ -230,3 +230,5 @@ main.nokb .area-kb{display:none}
 #aiOut{margin-top:6px;font-size:12px;line-height:1.4}
 
 .jc-hidechat{float:right;font:600 10px var(--sans);letter-spacing:.05em;color:var(--mut);background:transparent;border:1px solid var(--line);border-radius:7px;padding:3px 8px}
+
+.jc-m .vt{display:block;margin-top:4px;font-size:10px;opacity:.55;font-family:var(--mono)}

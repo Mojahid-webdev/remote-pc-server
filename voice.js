@@ -77,20 +77,20 @@ async function sttGemini(buf, type) {
   throw last || new Error('gemini stt fail');
 }
 
-async function stt(buf, mime) {
+async function stt(buf, mime, viaAgent) {
   const type0 = /mp4|aac|m4a/.test(mime) ? 'audio/mp4' : /ogg/.test(mime) ? 'audio/ogg' : /wav/.test(mime) ? 'audio/wav' : 'audio/webm';
   const t0 = Date.now();
-  const wait = parseInt(env('GEM_WAIT') || '3500', 10);
-  const gem = env('GEMINI_KEY') && env('STT_ENGINE') !== 'whisper'
-    ? sttGemini(buf, type0).catch((e) => { noteErr('gemini-stt', e); return null; }) : Promise.resolve(null);
-  const whi = sttWhisper(buf, mime).catch((e) => { noteErr('whisper', e); return null; });
+  const wait = parseInt(env('GEM_WAIT') || '6500', 10);
+  // 1st choice: Gemini on the PC agent (the relay's region is blocked by Gemini). 2nd: Gemini here (if RELAY_GEMINI=1). 3rd: Whisper.
+  const gem = viaAgent ? viaAgent(buf, type0).catch((e) => { noteErr('agent-stt', e); return null; })
+    : (env('GEMINI_KEY') && env('RELAY_GEMINI') === '1' ? sttGemini(buf, type0).catch((e) => { noteErr('gemini-stt', e); return null; }) : Promise.resolve(null));
   const g = await Promise.race([gem, new Promise((r) => setTimeout(() => r(undefined), wait))]);
   if (g && typeof g.text === 'string') {
     let text = g.text.slice(0, 300);
     if (HALLU.test(text)) text = '';
-    return { text, model: g.model, ms: Date.now() - t0 };
+    return { text, model: g.model, ms: Date.now() - t0, via: viaAgent ? 'pc' : 'relay' };
   }
-  const w = await whi;
+  const w = await sttWhisper(buf, mime).catch((e) => { noteErr('whisper', e); return null; });
   if (w) return { ...w, ms: Date.now() - t0 };
   throw new Error('stt fail: ' + (errs[errs.length - 1] || 'err'));
 }
@@ -167,7 +167,7 @@ async function toSpeak(text) {
       // reject output that is still mostly Latin
       const l2 = (s.match(/[A-Za-z]/g) || []).length;
       if (s && l2 <= s.length * 0.15) { cset(raw, s); return { speak: s, ms: Date.now() - t0, via: model }; }
-    } catch (e) { /* next model */ }
+    } catch (e) { noteErr('bangla:' + model, e); }
   }
   return { speak: raw, ms: Date.now() - t0, via: 'fallback-raw' };
 }
