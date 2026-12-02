@@ -1,0 +1,128 @@
+'use strict';
+/* JC voice on the relay (works even when the PC is off). Cloud only, keys only in Render env vars.
+ *   stt(buf, mime)  -> Groq Whisper large-v3, language=bn, vocabulary in the prompt field
+ *   toSpeak(text)   -> short Bangla-script sentence for TTS (Groq llama-3.1-8b-instant, 3 s timeout, cached)
+ * Env: GROQ_KEY (required), STT_PROMPT (optional extra vocabulary). */
+const https = require('https');
+const crypto = require('crypto');
+
+const env = (k) => (process.env[k] || '').trim();
+const groqKey = () => env('GROQ_KEY');
+
+const VOCAB = 'JC, PC, Chrome, Elementor, WordPress, WooCommerce, Gmail, YouTube, Facebook, WhatsApp, Claude, ChatGPT, ' +
+  'Gemini, Render, GitHub, Google Docs, Drive, Notepad, VS Code, Digitalhark, Mojahid, Kawsar bhai, Oloom, header, ' +
+  'banner, invoice, landing page, plugin, dashboard, shutdown, restart, volume, ক্রোম খোলো, পিসি অন করো, হেই জেসি';
+
+function request(method, url, body, headers, timeout) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request({ method, hostname: u.hostname, path: u.pathname + u.search,
+      headers: { ...(headers || {}), ...(body ? { 'content-length': body.length } : {}) } }, (r) => {
+      const ch = [];
+      r.on('data', (d) => ch.push(d));
+      r.on('end', () => {
+        const s = Buffer.concat(ch);
+        if (r.statusCode !== 200) { const e = new Error('http ' + r.statusCode + ' ' + s.toString('utf8').slice(0, 120)); e.code = r.statusCode; return reject(e); }
+        resolve(s);
+      });
+    });
+    req.setTimeout(timeout || 10000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+/* ---------------- STT ---------------- */
+// Whisper "hears" these on silence/noise: drop them when the clip had no real speech
+const HALLU = /^(ধন্যবাদ|thank you\.?|thanks for watching!?|সাবস্ক্রাইব.*|subscribe.*|you|\.+|…|হ্যাঁ\.?|আচ্ছা\.?)$/i;
+
+function multipart(fields, file) {
+  const b = '----jc' + crypto.randomBytes(8).toString('hex');
+  const parts = [];
+  for (const [k, v] of Object.entries(fields)) {
+    parts.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  }
+  parts.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`));
+  parts.push(file.data, Buffer.from(`\r\n--${b}--\r\n`));
+  return { body: Buffer.concat(parts), type: 'multipart/form-data; boundary=' + b };
+}
+
+async function stt(buf, mime) {
+  const key = groqKey();
+  if (!key) throw new Error('GROQ_KEY nei');
+  const type = /mp4|aac|m4a/.test(mime) ? 'audio/mp4' : /ogg/.test(mime) ? 'audio/ogg' : /wav/.test(mime) ? 'audio/wav' : 'audio/webm';
+  const ext = { 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/webm': 'webm' }[type];
+  const prompt = (VOCAB + (env('STT_PROMPT') ? ', ' + env('STT_PROMPT') : '')).slice(0, 800);
+  const t0 = Date.now();
+  let lastErr;
+  for (const model of ['whisper-large-v3', 'whisper-large-v3-turbo']) {
+    const mp = multipart({ model, language: 'bn', prompt, response_format: 'verbose_json', temperature: '0' },
+      { name: 'a.' + ext, type, data: buf });
+    try {
+      const out = await request('POST', 'https://api.groq.com/openai/v1/audio/transcriptions', mp.body,
+        { Authorization: 'Bearer ' + key, 'content-type': mp.type }, 8000);
+      const j = JSON.parse(out.toString('utf8'));
+      const segs = Array.isArray(j.segments) ? j.segments : [];
+      const speech = segs.filter((s) => !(s.no_speech_prob > 0.6 && s.avg_logprob < -0.7));
+      let text = (segs.length ? speech.map((s) => s.text).join(' ') : j.text || '').replace(/\s+/g, ' ').trim();
+      if (HALLU.test(text)) text = '';
+      return { text: text.slice(0, 300), model, ms: Date.now() - t0 };
+    } catch (e) {
+      lastErr = e;
+      if (e.code === 401 || e.code === 403) break;
+    }
+  }
+  throw new Error('stt fail: ' + (lastErr ? lastErr.message : 'err'));
+}
+
+/* ---------------- Banglish -> Bangla script for TTS ---------------- */
+const BN_DIG = '০১২৩৪৫৬৭৮৯';
+const bnDigits = (s) => s.replace(/[0-9]/g, (d) => BN_DIG[+d]);
+const cache = new Map();
+function cget(k) { const v = cache.get(k); if (v !== undefined) { cache.delete(k); cache.set(k, v); } return v; }
+function cset(k, v) { cache.set(k, v); if (cache.size > 600) cache.delete(cache.keys().next().value); }
+
+const SYS = 'You turn a voice assistant reply into what it should SAY aloud in Bangladeshi Bangla.\n' +
+  'Rules: output ONLY Bangla script (no Latin letters at all). Write English or tech words in Bangla script ' +
+  '(Chrome=ক্রোম, Elementor=এলিমেন্টর, PC=পিসি, file=ফাইল). Numbers in Bangla digits. Short natural spoken sentences, ' +
+  'max 2 sentences, same meaning, friendly. Drop URLs, paths, symbols, emojis, markdown and list numbers. ' +
+  'If the reply is a list, say only the gist. Output the sentence only, nothing else.';
+
+function cleanForTts(s) {
+  return String(s || '')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[A-Za-z]:\\\S+/g, ' ')
+    .replace(/[*_#`>~|•✓✔→]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function toSpeak(text) {
+  const raw = cleanForTts(String(text || '').split('\n')[0]).slice(0, 400);
+  if (!raw) return { speak: '', ms: 0, via: 'empty' };
+  const latin = (raw.match(/[A-Za-z]/g) || []).length;
+  if (latin === 0) return { speak: bnDigits(raw), ms: 0, via: 'as-is' };
+  const hit = cget(raw);
+  if (hit) return { speak: hit, ms: 0, via: 'cache' };
+  const key = groqKey();
+  if (!key) return { speak: raw, ms: 0, via: 'no-key' };
+  const t0 = Date.now();
+  for (const model of ['llama-3.1-8b-instant', 'openai/gpt-oss-20b']) {
+    try {
+      const body = Buffer.from(JSON.stringify({ model, temperature: 0.2, max_tokens: 160,
+        ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+        messages: [{ role: 'system', content: SYS }, { role: 'user', content: raw }] }));
+      const out = await request('POST', 'https://api.groq.com/openai/v1/chat/completions', body,
+        { Authorization: 'Bearer ' + key, 'content-type': 'application/json' }, 3000);
+      let s = (JSON.parse(out.toString('utf8')).choices[0].message.content || '').trim();
+      s = bnDigits(cleanForTts(s.replace(/^["'“]|["'”]$/g, ''))).slice(0, 400);
+      // reject output that is still mostly Latin
+      const l2 = (s.match(/[A-Za-z]/g) || []).length;
+      if (s && l2 <= s.length * 0.15) { cset(raw, s); return { speak: s, ms: Date.now() - t0, via: model }; }
+    } catch (e) { /* next model */ }
+  }
+  return { speak: raw, ms: Date.now() - t0, via: 'fallback-raw' };
+}
+
+module.exports = { stt, toSpeak, bnDigits, status: () => ({ groq: !!groqKey(), cached: cache.size }) };

@@ -697,7 +697,6 @@ $('#bNative').addEventListener('pointerdown', (e) => {
 });
 
 /* ================= JC assistant ================= */
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const jcLog = $('#jcLog'), jcIn = $('#jcIn');
 function jcAdd(kind, text) {
   const d = document.createElement('div');
@@ -721,8 +720,12 @@ function jcSend(q) {
   if (!state.agent) { const r = jcOffline(q); return jcLocal(r || 'PC ekhon off, tai PC-r kaj korte parchi na. Chalu korte bolo: "pc on koro". Tar age tomar sathe kotha bolte pari.'); }
   const id = String(Date.now());
   jcMine.add(id);
+  jcTurns.set(id, { t0: performance.now(), stt: vNext });
+  vNext = null;
   tx({ t: 'jc', q, id });
 }
+const jcTurns = new Map();
+let vNext = null; // STT timing of the utterance that is about to be sent
 const jcMine = new Set();
 let jcLastSpoken = '', jcSpeakEnd = 0;
 const jcWords = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
@@ -769,23 +772,62 @@ function jcReply(m) {
   const say = m.say || (m.ok ? 'Hoye geche.' : 'Hoyni.');
   jcAdd('jc', say);
   if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
+  const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
+  if (turn) { turn.ai = Math.round(performance.now() - turn.t0); turn.agentMs = m.ms || 0; }
   const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') hfSpeaking = true;
-  if (cfg.jcSpeak || talk) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say); return; }
+  if (cfg.jcSpeak || talk) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say, turn); return; }
   hfSpeaking = false;
+  if (turn && turn.stt) vLog(turn, null);
 }
 let jcAudio = null;
 function jcSpeakDone() { jcSpeakEnd = Date.now(); setTimeout(() => { hfSpeaking = false; }, 300); }
-/* server voice first (young male Bangla from the relay), phone voice as fallback */
-function jcSpeak(text) {
+/* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
+   Every line is cached on the phone, so common lines play instantly next time. */
+const SAY_CACHE = 'jc-say-v1';
+async function sayAudio(text, force) {
+  const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
+  const url = '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
+  const t0 = performance.now();
+  let c = null;
+  try { c = await caches.open(SAY_CACHE); const hit = await c.match(url); if (hit) return { blob: await hit.blob(), ms: 0, prov: 'cache', bn: 0, total: Math.round(performance.now() - t0) }; } catch {}
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+  if (!r.ok) throw new Error('say ' + r.status);
+  const blob = await r.blob();
+  const info = { blob, ms: +r.headers.get('x-tts-ms') || 0, bn: +r.headers.get('x-bn-ms') || 0, prov: r.headers.get('x-tts-provider') || '?',
+    speak: decodeURIComponent(r.headers.get('x-speak') || ''), total: Math.round(performance.now() - t0) };
+  try {
+    if (c && blob.size < 600000) {
+      await c.put(url, new Response(blob, { headers: { 'content-type': blob.type } }));
+      const ks = await c.keys(); for (let i = 0; i < ks.length - 250; i++) await c.delete(ks[i]);
+    }
+  } catch {}
+  return info;
+}
+function jcSpeak(text, turn) {
   text = (text || '').slice(0, 480);
-  if (cfg.jcServerVoice === false) return jcSpeakPhone(text);
+  if (cfg.jcServerVoice === false) { if (turn && turn.stt) vLog(turn, null); return jcSpeakPhone(text); }
   try { if (jcAudio) { jcAudio.pause(); jcAudio = null; } } catch {}
   try { speechSynthesis.cancel(); } catch {}
-  const a = new Audio('/tts?text=' + encodeURIComponent(text));
-  jcAudio = a;
-  a.onended = jcSpeakDone;
-  a.onerror = () => { jcAudio = null; jcSpeakPhone(text); };
-  a.play().catch(() => { jcAudio = null; jcSpeakPhone(text); });
+  const my = {}; jcAudio = my;
+  sayAudio(text).then((info) => {
+    if (jcAudio !== my) return;
+    const a = new Audio(URL.createObjectURL(info.blob));
+    jcAudio = a;
+    a.onended = () => { URL.revokeObjectURL(a.src); jcSpeakDone(); };
+    a.onerror = () => { jcAudio = null; jcSpeakPhone(text); };
+    a.play().catch(() => { jcAudio = null; jcSpeakPhone(text); });
+    if (turn) vLog(turn, info);
+  }).catch(() => { if (jcAudio === my) { jcAudio = null; jcSpeakPhone(text); } if (turn && turn.stt) vLog(turn, null); });
+}
+/* one log line per voice turn, written by the PC agent into agent.log */
+function vLog(turn, info) {
+  const o = { t: 'vlog' };
+  if (turn.stt) { o.stt = turn.stt.ms; o.sttSrv = turn.stt.srv; o.sec = turn.stt.sec; }
+  if (turn.ai != null) { o.ai = turn.ai; o.agent = turn.agentMs; }
+  if (info) { o.tts = info.total; o.ttsSrv = info.ms; o.bn = info.bn; o.prov = info.prov; }
+  o.total = (o.stt || 0) + (o.ai || 0) + (o.tts || 0);
+  if (state.agent) tx(o);
+  const st = $('#jcVStat'); if (st) st.textContent = `STT ${o.stt ?? '-'} · AI ${o.ai ?? '-'} · TTS ${o.tts ?? '-'} ms (${o.prov || '-'})`;
 }
 function jcSpeakPhone(sp) {
   if (!('speechSynthesis' in window)) { hfSpeaking = false; return; }
@@ -824,69 +866,139 @@ try { speechSynthesis.addEventListener('voiceschanged', jcFillVoices); } catch {
 function jcTalkNext() { /* legacy no-op: hands-free engine handles continuous listening */ }
 function jcRenderLang() { $('#jcLang').textContent = cfg.jcLang === 'en-US' ? 'EN' : 'BN'; }
 $('#btnJC').addEventListener('click', () => {
-  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false;
+  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
   if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
   applyJcChat();
-  if (cfg.jcTalk) handsFree(true);
+  if (cfg.jcTalk) handsFree(true, false);
 });
 $('#jcForm').addEventListener('submit', (e) => { e.preventDefault(); jcSend(jcIn.value); jcIn.value = ''; });
 $('#jcChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) jcSend(b.dataset.q); });
-$('#jcLang').addEventListener('click', () => { cfg.jcLang = cfg.jcLang === 'en-US' ? 'bn-BD' : 'en-US'; saveCfg(); jcRenderLang(); if (jcRec) { hfRestart = true; try { jcRec.stop(); } catch {} } });
+$('#jcLang').addEventListener('click', () => { cfg.jcLang = cfg.jcLang === 'en-US' ? 'bn-BD' : 'en-US'; saveCfg(); jcRenderLang(); });
 $('#jcSpeak').addEventListener('change', (e) => { cfg.jcSpeak = e.target.checked; saveCfg(); });
 $('#jcServerVoice') && $('#jcServerVoice').addEventListener('change', (e) => { cfg.jcServerVoice = e.target.checked; saveCfg(); });
+$('#jcVoicePick') && $('#jcVoicePick').addEventListener('change', (e) => { cfg.jcVoicePick = e.target.value; saveCfg(); });
+$('#jcVoiceTest') && $('#jcVoiceTest').addEventListener('click', async () => {
+  const st = $('#jcVStat'), line = 'Assalamu alaikum Mojahid bhai, ami JC. Aj 3 ta kaj pending ache, kon ta age korbo?';
+  st.textContent = 'testing…';
+  try {
+    const i = await sayAudio(line, cfg.jcVoicePick || '');
+    st.textContent = `${i.prov} · ${i.total} ms${i.speak ? ' · ' + i.speak : ''}`;
+    const a = new Audio(URL.createObjectURL(i.blob)); a.play().catch(() => {});
+  } catch (e) { st.textContent = 'fail: ' + e.message + ' (Render-e key ache?)'; }
+});
 
 /* ===== hands-free voice: mic stays on; a name/greeting wakes, "na/pore/thik ache" sleeps ===== */
-let jcRec = null, hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
+let hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
 // wake: "jc", "hey jc", "hey", "shono", "ekta kaj", or addressing it
 const WAKE = /(^|[^a-z])(hey|hi|hello|ok|okay|jc|jesi|jeshi|jisi|shono|shuno|listen|ekta kaj|kaj koro)([^a-z]|$)|একটা কাজ|কাজ করো|শোনো|শুনো|হেই|জেসি|জিসি|জে\s?সি/i;
 // sleep: user is done / defers
 const SLEEP = /^\s*(na|nah|no|thik ache|thik achee|ok thik ache|ar kichu na|ar lagbe na|pore|pore koro|pore korbo|bas|baki pore|ghumao|stop|chup|thanks|thank you|na thak|lagbe na|না|নাহ|ঠিক আছে|আর কিছু না|আর লাগবে না|পরে|বাস|ঘুমাও|থাক|লাগবে না)\s*$/i;
 
-function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); } }
+function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); b.classList.toggle('busy', !!vadBusy); } }
 function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); if (greet) jcLocal(greet); }
 function hfSleep(msg) { hfAwake = false; hfSetDot(); if (msg) jcLocal(msg); }
-function handsFree(on) {
+function handsFree(on, awake) {
   cfg.jcTalk = on; saveCfg(); $('#jcTalk').checked = on;
-  if (on) { hfOn = true; hfAwake = false; startRec(); jcAdd('jc', 'Mic chalu. "JC" ba "Hey ekta kaj koro" bolo.'); }
-  else { hfOn = false; hfAwake = false; if (jcRec) { try { jcRec.stop(); } catch {} } }
+  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); startRec(); jcAdd('jc', awake ? 'Ha bolo Mojahid, shunchi.' : 'Mic chalu. "Hey JC" bolo.'); }
+  else { hfOn = false; hfAwake = false; stopRec(); }
   hfSetDot();
 }
-function startRec() {
-  if (!SR) { toast('Ei browser-e voice nei. Chrome use koro.', 3000); handsFree(false); return; }
-  if (jcRec) return;
-  const r = new SR();
-  r.lang = cfg.jcLang === 'en-US' ? 'en-US' : 'bn-BD';
-  r.continuous = true; r.interimResults = false; r.maxAlternatives = 1;
-  r.onresult = (ev) => {
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      if (!ev.results[i].isFinal) continue;
-      const t = (ev.results[i][0].transcript || '').trim();
-      if (!t || hfSpeaking || jcIsEcho(t)) continue;
-      if (!hfAwake) {
-        if (WAKE.test(t)) {
-          const rest = t.replace(WAKE, '').trim();
-          // if they said the wake word AND a task in one breath, do the task now
-          if (rest.length >= 3 && !SLEEP.test(rest)) { hfWake(''); jcSend(rest); }
-          else hfWake('Ha bolo Mojahid.');
-        }
-        continue;
-      }
-      // awake:
-      if (SLEEP.test(t)) { hfSleep('Okay, ami sleep-e gelam. Dorkar hole "JC" bolo.'); continue; }
-      hfIdle = Date.now();
-      const q = t.replace(/^\s*(hey\s*)?(jc|jesi|jeshi|jisi|জেসি|জিসি)\b/i, '').trim() || t;
-      jcSend(q);
+/* ===== cloud STT: phone records, relay -> Groq Whisper (bn). Simple energy VAD with 300 ms pre-roll, WAV 16 kHz ===== */
+let mic = null; // { stream, ctx, node, src }
+let vadBusy = false;
+async function startRec() {
+  if (mic) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('Ei browser-e mic nei. Chrome use koro.', 3000); return handsFree(false); }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+  catch { toast('Mic permission dao', 3000); return handsFree(false); }
+  if (!hfOn) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(2048, 1, 1);
+  const rate = ctx.sampleRate, step = rate / 16000;
+  const pre = []; let preLen = 0; const PRE = Math.round(0.3 * 16000);
+  let rec = null, recLen = 0, loud = 0, quiet = 0, noise = 0.004, speechMs = 0;
+  const blockMs = 2048 / rate * 1000;
+  node.onaudioprocess = (ev) => {
+    const x = ev.inputBuffer.getChannelData(0);
+    // downsample to 16 kHz
+    const n = Math.floor(x.length / step), y = new Float32Array(n);
+    let e = 0;
+    for (let i = 0; i < n; i++) { const v = x[Math.floor(i * step)]; y[i] = v; e += v * v; }
+    const rms = Math.sqrt(e / Math.max(1, n));
+    const blocked = hfSpeaking || vadBusy || (Date.now() - jcSpeakEnd < 400);
+    const thr = Math.max(0.012, noise * 3.2);
+    if (!rec) {
+      if (!blocked && rms < thr) noise = noise * 0.97 + rms * 0.03;
+      pre.push(y); preLen += y.length; while (preLen - pre[0].length > PRE) preLen -= pre.shift().length;
+      loud = (!blocked && rms > thr) ? loud + 1 : 0;
+      if (loud >= 2) { rec = pre.slice(); recLen = preLen; quiet = 0; speechMs = 0; }
+      return;
+    }
+    rec.push(y); recLen += y.length;
+    if (rms > thr * 0.7) { quiet = 0; speechMs += blockMs; } else quiet += blockMs;
+    const sec = recLen / 16000;
+    if (quiet > 750 || sec > 15) {
+      const clip = rec; rec = null; loud = 0;
+      if (speechMs >= 250) sendClip(clip, sec);
     }
   };
-  r.onerror = (ev) => { if (ev.error === 'not-allowed') { toast('Mic permission dao', 3000); handsFree(false); } };
-  r.onend = () => { jcRec = null; if (hfOn) setTimeout(startRec, 250); else hfSetDot(); };
-  jcRec = r; hfSetDot();
-  try { r.start(); } catch { jcRec = null; }
+  src.connect(node); node.connect(ctx.destination);
+  mic = { stream, ctx, node, src };
+  hfSetDot();
+}
+function stopRec() {
+  if (!mic) return;
+  try { mic.node.disconnect(); mic.src.disconnect(); } catch {}
+  try { mic.stream.getTracks().forEach((t) => t.stop()); } catch {}
+  try { mic.ctx.close(); } catch {}
+  mic = null; hfSetDot();
+}
+function toWav(chunks) {
+  let len = 0; chunks.forEach((c) => (len += c.length));
+  const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, len * 2, true);
+  let o = 44;
+  for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) { const s = Math.max(-1, Math.min(1, c[i])); v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+async function sendClip(chunks, sec) {
+  if (!hfAwake && sec > 4) return; // asleep: only short clips can be a wake word, don't spend STT on long talk
+  vadBusy = true; hfSetDot();
+  const t0 = performance.now();
+  try {
+    const r = await fetch('/stt', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'content-type': 'audio/wav' }, body: toWav(chunks) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast('STT: ' + (j.error || r.status), 3000); return; }
+    const t = (j.text || '').trim();
+    if (!t || jcIsEcho(t)) return;
+    vNext = { ms: Math.round(performance.now() - t0), srv: j.ms || 0, sec: Math.round(sec * 10) / 10 };
+    onHeard(t);
+  } catch { toast('STT connect hoy nai', 2500); }
+  finally { vadBusy = false; hfSetDot(); }
+}
+function onHeard(t) {
+  if (!hfAwake) {
+    if (WAKE.test(t)) {
+      const rest = t.replace(WAKE, '').replace(/^[\s,.!?।]+/, '').trim();
+      if (rest.length >= 3 && !SLEEP.test(rest)) { hfWake(''); jcSend(rest); }
+      else { vNext = null; hfWake('Ha bolo Mojahid.'); }
+    } else vNext = null;
+    return;
+  }
+  if (SLEEP.test(t)) { vNext = null; hfSleep('Okay, ami sleep-e gelam. Dorkar hole "Hey JC" bolo.'); return; }
+  hfIdle = Date.now();
+  const q = t.replace(/^\s*(hey\s*)?(jc|jesi|jeshi|jisi|জেসি|জিসি)\b/i, '').trim() || t;
+  jcSend(q);
 }
 // auto-sleep after 45s of silence while awake
 setInterval(() => { if (hfOn && hfAwake && Date.now() - hfIdle > 45000) hfSleep('Onek khon chup, ami sleep-e gelam. "JC" bolle abar jagbo.'); }, 5000);
 $('#jcTalk').addEventListener('change', (e) => handsFree(e.target.checked));
-$('#jcMic').addEventListener('click', () => handsFree(!hfOn));
+$('#jcMic').addEventListener('click', () => handsFree(!hfOn, true));
 $('#jcHideChat') && $('#jcHideChat').addEventListener('click', () => {
   cfg.jcHideChat = !cfg.jcHideChat; saveCfg(); applyJcChat();
 });
@@ -899,7 +1011,7 @@ function applyJcChat() {
 /* ================= sheets ================= */
 function openSheet(id) { $('#sheet' + id).hidden = false; }
 function closeSheets() {
-  hfOn = false; hfAwake = false; if (typeof jcRec !== 'undefined' && jcRec) { try { jcRec.stop(); } catch {} }
+  hfOn = false; hfAwake = false; stopRec(); try { if (jcAudio && jcAudio.pause) jcAudio.pause(); } catch {}
   try { speechSynthesis.cancel(); } catch {} $$('.sheet').forEach((s) => { s.hidden = true; }); disarm(); }
 $$('.sheet [data-close]').forEach((el) => el.addEventListener('click', closeSheets));
 $('#btnPower').addEventListener('click', () => openSheet('Power'));

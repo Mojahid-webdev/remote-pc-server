@@ -18,6 +18,7 @@ function fileKey(name) { try { return fs.readFileSync(path.join(__dirname, name)
 const googleKey = () => env('GOOGLE_TTS_KEY') || fileKey('tts_key.txt');
 const sarvamKey = () => env('SARVAM_KEY') || fileKey('sarvam_key.txt');
 const deepgramKey = () => env('DEEPGRAM_KEY') || fileKey('deepgram_key.txt');
+const geminiKey = () => env('GEMINI_KEY');
 
 /* ---- Google monthly character meter: keep usage safely under the 1,000,000 free Chirp3/WaveNet chars ---- */
 const GOOGLE_FREE_CAP = parseInt(env('GOOGLE_TTS_CAP') || '900000', 10); // stop well before the paid tier
@@ -99,7 +100,7 @@ async function getAudio(text, voice) {
     ['google', () => googleTTS(text, voice)],
     ['sarvam', () => sarvamTTS(text)],
     ['deepgram', () => deepgramTTS(text)],
-    ['edge', () => edge && edge.synthesize(text, { voice: 'bn-BD-PradeepNeural' })],
+    ['edge', () => edge && edge.synthesize(text, { voice: 'bn-BD-PradeepNeural', rate: '-8%' })],
     ['gtrans', () => gtransTTS(text)],
   ];
   for (const [name, fn] of chain) {
@@ -109,8 +110,81 @@ async function getAudio(text, voice) {
   throw new Error('all tts failed: ' + errs.join('; '));
 }
 
+/* ---- Gemini TTS (style prompt). Returns 24 kHz mono PCM -> wrapped as WAV ---- */
+function wav(pcm, rate) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+async function geminiTTS(text) {
+  const key = geminiKey(); if (!key) throw new Error('no key');
+  const voice = env('GEMINI_VOICE') || 'Charon';
+  const style = env('GEMINI_STYLE') || 'Read this in natural Bangladeshi Bangla, like a calm friendly young man talking to a friend, normal pace, no drama:';
+  const models = (env('GEMINI_TTS_MODEL') || 'gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts').split(',');
+  let last;
+  for (const m of models) {
+    try {
+      const out = await postT('https://generativelanguage.googleapis.com/v1beta/models/' + m.trim() + ':generateContent',
+        { contents: [{ parts: [{ text: style + '\n' + text }] }],
+          generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } },
+        { 'content-type': 'application/json', 'x-goog-api-key': key }, 9000);
+      const j = JSON.parse(out.toString('utf8'));
+      const part = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+      const d = part.find((p) => p.inlineData && p.inlineData.data);
+      if (!d) throw new Error('no audio');
+      const rate = +((d.inlineData.mimeType || '').match(/rate=(\d+)/) || [0, 24000])[1];
+      return { buf: wav(Buffer.from(d.inlineData.data, 'base64'), rate), type: 'audio/wav' };
+    } catch (e) { last = e; if (/http 4(01|03)/.test(e.message)) break; }
+  }
+  throw last || new Error('gemini fail');
+}
+function postT(url, body, headers, timeout) {
+  return Promise.race([post(url, body, headers), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeout))]);
+}
+
+/* ---- /say chain: order from TTS_ORDER (default gemini,sarvam,google,edge); a provider that fails rests 10 min ---- */
+const rest = new Map();
+const PROV = {
+  gemini: (t) => geminiTTS(t),
+  sarvam: async (t) => ({ buf: await sarvamTTS(t), type: 'audio/mpeg' }),
+  google: async (t) => ({ buf: await googleTTS(t, DEFAULT_VOICE), type: 'audio/mpeg' }),
+  edge: async (t) => ({ buf: await edge.synthesize(t, { voice: 'bn-BD-PradeepNeural', rate: '-8%' }), type: 'audio/mpeg' }),
+  'edge-en': async (t) => ({ buf: await edge.synthesize(t, { voice: 'en-US-AndrewNeural', rate: '-4%' }), type: 'audio/mpeg' }),
+};
+const hasKey = { gemini: () => !!geminiKey(), sarvam: () => !!sarvamKey(), google: () => !!googleKey(), edge: () => !!edge, 'edge-en': () => !!edge };
+const sayCache = new Map();
+async function say(text, force) {
+  text = String(text || '').trim().slice(0, 500);
+  if (!text) throw new Error('empty');
+  const order = force && PROV[force] ? [force] : (env('TTS_ORDER') || 'gemini,sarvam,google,edge').split(',').map((x) => x.trim()).filter((x) => PROV[x]);
+  if (!force && !order.includes('edge')) order.push('edge');
+  const errs = [];
+  for (const name of order) {
+    if (!hasKey[name]()) { errs.push(name + ':no key'); continue; }
+    if (!force && (rest.get(name) || 0) > Date.now()) { errs.push(name + ':resting'); continue; }
+    const ck = name + '|' + text;
+    const hit = sayCache.get(ck);
+    if (hit) return { ...hit, provider: name, ms: 0, cached: true };
+    const t0 = Date.now();
+    try {
+      const r = await PROV[name](text);
+      if (!r.buf || !r.buf.length) throw new Error('empty audio');
+      sayCache.set(ck, r); if (sayCache.size > 300) sayCache.delete(sayCache.keys().next().value);
+      return { ...r, provider: name, ms: Date.now() - t0 };
+    } catch (e) {
+      errs.push(name + ':' + (e.message || 'err').slice(0, 60));
+      if (!force && name !== 'edge') rest.set(name, Date.now() + 600000);
+    }
+  }
+  throw new Error('all tts failed: ' + errs.join('; '));
+}
+
 module.exports = {
-  getAudio, DEFAULT_VOICE,
+  getAudio, say, DEFAULT_VOICE,
   status: () => ({ month: meter.month, googleChars: meter.google, googleCap: GOOGLE_FREE_CAP,
-    keys: { google: !!googleKey(), sarvam: !!sarvamKey(), deepgram: !!deepgramKey() } }),
+    order: env('TTS_ORDER') || 'gemini,sarvam,google,edge',
+    resting: [...rest].filter(([, t]) => t > Date.now()).map(([n]) => n),
+    keys: { gemini: !!geminiKey(), google: !!googleKey(), sarvam: !!sarvamKey(), deepgram: !!deepgramKey() } }),
 };

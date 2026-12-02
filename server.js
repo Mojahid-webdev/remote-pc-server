@@ -14,6 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 let tts = null; try { tts = require('./tts'); } catch (e) { console.error('tts load failed', e.message); }
+let voice = null; try { voice = require('./voice'); } catch (e) { console.error('voice load failed', e.message); }
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const TOKEN = process.env.TOKEN || '';
@@ -34,7 +35,7 @@ function tokenOk(t) {
 const FLAT = !fs.existsSync(path.join(__dirname, 'public'));
 const PUBLIC = FLAT ? __dirname : path.join(__dirname, 'public');
 const SERVE_EXT = new Set(['.html', '.js', '.css', '.webmanifest', '.png', '.svg', '.ico']);
-const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
+const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'voice.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -74,9 +75,10 @@ const server = http.createServer((req, res) => {
       .catch((e) => { res.writeHead(502, { 'cache-control': 'no-store' }); res.end('tts fail: ' + (e.message || 'err')); });
     return;
   }
+  if (p === '/stt' || p === '/say') return voiceRoute(p, req, res);
   if (p === '/tts-status') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify(tts ? tts.status() : { error: 'tts not loaded' }));
+    return res.end(JSON.stringify(tts ? { ...tts.status(), voice: voice ? voice.status() : null } : { error: 'tts not loaded' }));
   }
   if (p === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
@@ -106,6 +108,50 @@ const server = http.createServer((req, res) => {
     res.end(data);
   });
 });
+
+/* ---------- voice: /stt (POST audio) and /say (GET text -> Bangla speech). Token in the Authorization header only ---------- */
+const vRate = { n: 0, t: 0 };
+function voiceRoute(p, req, res) {
+  const noStore = { 'cache-control': 'no-store', ...SEC_HEADERS };
+  const ip = clientIp(req);
+  if (isBlocked(ip)) { res.writeHead(429, noStore); return res.end('blocked'); }
+  const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!tokenOk(auth)) { recordFail(ip); res.writeHead(401, noStore); return res.end('auth'); }
+  const now = Date.now();
+  if (now - vRate.t > 60000) { vRate.t = now; vRate.n = 0; }
+  if (++vRate.n > 90) { res.writeHead(429, noStore); return res.end('slow down'); }
+  if (!voice || !tts) { res.writeHead(503, noStore); return res.end('voice not loaded'); }
+  const u = new URL(req.url, 'http://x');
+
+  if (p === '/stt') {
+    if (req.method !== 'POST') { res.writeHead(405, noStore); return res.end(); }
+    const chunks = []; let size = 0, dead = false;
+    req.on('data', (d) => { size += d.length; if (size > 2 * 1024 * 1024) { dead = true; req.destroy(); } else chunks.push(d); });
+    req.on('end', () => {
+      if (dead) return;
+      voice.stt(Buffer.concat(chunks), String(req.headers['content-type'] || ''))
+        .then((r) => { res.writeHead(200, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify(r)); })
+        .catch((e) => { res.writeHead(502, { 'content-type': 'application/json', ...noStore }); res.end(JSON.stringify({ error: String(e.message || 'err').slice(0, 160) })); });
+    });
+    return;
+  }
+  // /say?text=...&lang=bn|en&p=<provider to force, for the voice test>
+  const text = (u.searchParams.get('text') || '').slice(0, 500);
+  const en = u.searchParams.get('lang') === 'en';
+  const force = (u.searchParams.get('p') || '').slice(0, 20);
+  if (!text) { res.writeHead(400, noStore); return res.end('empty'); }
+  const t0 = Date.now();
+  (en ? Promise.resolve({ speak: text, ms: 0, via: 'en' }) : voice.toSpeak(text))
+    .then((sp) => tts.say(sp.speak || text, en ? 'edge-en' : force).then((a) => ({ sp, a })))
+    .then(({ sp, a }) => {
+      res.writeHead(200, { 'content-type': a.type, ...noStore,
+        'x-bn-ms': String(sp.ms), 'x-bn-via': sp.via, 'x-tts-ms': String(a.ms), 'x-tts-provider': a.provider,
+        'x-total-ms': String(Date.now() - t0), 'x-speak': encodeURIComponent(sp.speak).slice(0, 1500),
+        'access-control-expose-headers': 'x-bn-ms,x-bn-via,x-tts-ms,x-tts-provider,x-total-ms,x-speak' });
+      res.end(a.buf);
+    })
+    .catch((e) => { res.writeHead(502, noStore); res.end('say fail: ' + String(e.message || 'err').slice(0, 200)); });
+}
 
 /* ---------- websocket hub ---------- */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
@@ -219,7 +265,7 @@ function cleanInfo(m) {
 // message types a phone may send to the PC agent
 const TO_AGENT = new Set([
   'm', 'abs', 'c', 'md', 'mu', 'sc', 'txt', 'k',
-  'copy', 'paste', 'setclip', 'power', 'getinfo', 'fack', 'jc', 'aikey', 'aiset',
+  'copy', 'paste', 'setclip', 'power', 'getinfo', 'fack', 'jc', 'aikey', 'aiset', 'vlog',
 ]);
 
 function route(ws, msg, raw) {
@@ -263,7 +309,7 @@ function route(ws, msg, raw) {
       return phones.forEach((p) => sendJSON(p, out));
     }
     if (msg.t === 'jcr') {
-      const out = { t: 'jcr', id: str(msg.id, 40), ok: !!msg.ok, say: str(msg.say, 600) };
+      const out = { t: 'jcr', id: str(msg.id, 40), ok: !!msg.ok, say: str(msg.say, 600), ms: Number(msg.ms) || 0 };
       return phones.forEach((p) => sendJSON(p, out));
     }
     if (msg.t === 'cur') {

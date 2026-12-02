@@ -166,6 +166,14 @@
     </form>
     <label class="check"><input id="jcSpeak" type="checkbox"> JC jore bole shonabe</label>
     <label class="check"><input id="jcServerVoice" type="checkbox"> Male Bangla voice (server) — off hole phone voice</label>
+    <label class="field">JC voice <select id="jcVoicePick">
+      <option value="">Auto (best available)</option>
+      <option value="gemini">Gemini TTS</option>
+      <option value="sarvam">Sarvam Bulbul</option>
+      <option value="google">Google Chirp HD</option>
+      <option value="edge">Edge Pradeep</option>
+    </select></label>
+    <div class="jc-row"><button type="button" id="jcVoiceTest" class="jc-hidechat">Voice test</button> <small id="jcVStat" class="mut"></small></div>
     <label class="field">Phone Bangla voice (fallback) <select id="jcVoiceBn"></select></label>
     <label class="field">English voice <select id="jcVoiceEn"></select></label>
     <label class="check"><input id="jcTalk" type="checkbox"> Hands-free: mic chalu thakbe, "Hey JC" bolle jagbe, "thik ache" bolle ghumabe</label>
