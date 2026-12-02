@@ -66,7 +66,7 @@ async function googleTTS(text, voice) {
 async function sarvamTTS(text) {
   const key = sarvamKey(); if (!key) throw new Error('no key');
   const out = await post('https://api.sarvam.ai/text-to-speech',
-    { text, language_code: 'bn-IN', model: 'bulbul:v3', speaker: 'manan', output_audio_codec: 'mp3' },
+    { text, target_language_code: 'bn-IN', model: env('SARVAM_MODEL') || 'bulbul:v3', speaker: env('SARVAM_SPEAKER') || 'shubh', output_audio_codec: 'mp3' },
     { 'content-type': 'application/json', 'api-subscription-key': key });
   const j = JSON.parse(out.toString('utf8')); const b64 = j.audios && j.audios[0]; if (!b64) throw new Error('no audio');
   return Buffer.from(b64, 'base64');
