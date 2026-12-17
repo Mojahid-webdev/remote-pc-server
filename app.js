@@ -755,10 +755,10 @@ function jcSend(q) {
   if (!q) return;
   jcAdd('me', q);
   if (jcIsPowerOn(q)) {
-    if (state.agent) return jcLocal('PC to ekhon-i chalu ache.');
+    if (state.agent) return jcLocal('পিসি তো এখনই চালু আছে।');
     return jcWake();
   }
-  if (!state.agent) { const r = jcOffline(q); return jcLocal(r || 'PC ekhon off, tai PC-r kaj korte parchi na. Chalu korte bolo: "pc on koro". Tar age tomar sathe kotha bolte pari.'); }
+  if (!state.agent) { const r = jcOffline(q); return jcLocal(r || 'পিসি এখন বন্ধ, তাই পিসির কাজ করতে পারছি না। চালু করতে বলো, "পিসি অন করো"। তার আগে তোমার সাথে কথা বলতে পারি।'); }
   const id = String(Date.now());
   jcMine.add(id);
   jcTurns.set(id, { t0: performance.now(), stt: vNext });
@@ -786,31 +786,31 @@ function jcIsPowerOn(q) {
   return pc.test(t) && on.test(t) && !off.test(t);
 }
 function jcWake() {
-  if (!normMac(cfg.mac)) return jcLocal('PC-r MAC address save nei. PC ekbar chalu kore app-e dhukle nijei save hoy.');
+  if (!normMac(cfg.mac)) return jcLocal('পিসির ম্যাক অ্যাড্রেস সেভ নেই। পিসি একবার চালু করে অ্যাপে ঢুকলে নিজেই সেভ হয়।');
   tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) });
   wakePending = Date.now();
-  jcLocal('PC chalu korar signal pathalam. 1-2 minute-er moddhe on hole janabo.');
-  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; jcLocal('PC ekhono offline. BIOS Wake-on-LAN, LAN cable ar helper phone check koro.'); } }, 90000);
+  jcLocal('পিসি চালু করার সিগন্যাল পাঠালাম। এক-দুই মিনিটের মধ্যে অন হলে জানাব।');
+  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; jcLocal('পিসি এখনও অফলাইন। বায়োস ওয়েক-অন-ল্যান, ল্যান ক্যাবল আর হেল্পার ফোন চেক করো।'); } }, 90000);
 }
 /* light replies that work with the PC OFF (no agent, no AI needed) — wake word, greeting, time */
 function jcOffline(q) {
   const t = q.toLowerCase().replace(/[!?,.।]/g, ' ').trim();
   if (/\b(hey|hi|ok|okay|ওকে|হেই)?\s*(jc|জেসি|জিসি)\b/.test(t) && t.split(/\s+/).length <= 3)
-    return 'Ha bolo Mojahid, ami shunchi.';
+    return 'হ্যাঁ বলো মুজাহিদ, আমি শুনছি।';
   if (/^(hi|hello|hey|salam|assalamu|হাই|হ্যালো|সালাম|কি খবর|ki khobor|kemon acho|kemon achis)/.test(t))
-    return 'Ha bolo Mojahid. PC ekhon off, chalu korte bolo "pc on koro".';
+    return 'হ্যাঁ বলো মুজাহিদ। পিসি এখন বন্ধ, চালু করতে বলো "পিসি অন করো"।';
   if (/(koyta baje|somoy|time|koy ta baje|সময়|কয়টা বাজে)/.test(t))
-    return 'Ekhon ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + ' baje.';
+    return 'এখন ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }).replace(/[0-9]/g, (d) => '০১২৩৪৫৬৭৮৯'[d]) + ' বাজে।';
   if (/(ke tumi|tumi ke|tomar naam|who are you|তুমি কে|তোমার নাম)/.test(t))
-    return 'Ami JC, tomar PC assistant. PC chalu thakle PC-r shob kaj korte pari.';
-  if (/(dhonnobad|thank|থ্যাঙ্ক|ধন্যবাদ)/.test(t)) return 'Welcome Mojahid.';
+    return 'আমি জেসি, তোমার পিসি অ্যাসিস্ট্যান্ট। পিসি চালু থাকলে পিসির সব কাজ করতে পারি।';
+  if (/(dhonnobad|thank|থ্যাঙ্ক|ধন্যবাদ)/.test(t)) return 'স্বাগতম মুজাহিদ।';
   return '';
 }
 
 function jcReply(m) {
   if (m.id && !jcMine.has(m.id)) return; // another phone/tab asked: don't log or speak it here
   if (String(m.id || '').startsWith('ai')) { const o = $('#aiOut'); if (o) o.textContent = m.say || ''; toast(m.say || '', 4000); return; }
-  const say = m.say || (m.ok ? 'Hoye geche.' : 'Hoyni.');
+  const say = m.say || (m.ok ? 'হয়ে গেছে।' : 'হয়নি।');
   jcAdd('jc', say);
   if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
   const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
@@ -960,7 +960,7 @@ function hfSleep(msg) {
 function closeJC() { $('#sheetJC').hidden = true; jcAutoOpened = false; if (!cfg.jcAuto) handsFree(false); }
 function handsFree(on, awake) {
   cfg.jcTalk = on; saveCfg(); $('#jcTalk').checked = on;
-  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); micMode(); if (awake) jcAdd('jc', 'Ha bolo Mojahid, shunchi.'); }
+  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); micMode(); if (awake) jcAdd('jc', 'হ্যাঁ বলো মুজাহিদ, শুনছি।'); }
   else { hfOn = false; hfAwake = false; srStop(); stopRec(); }
   hfSetDot();
 }
@@ -1088,12 +1088,12 @@ function onHeard(t, conf) {
     if (WAKE.test(t)) {
       const rest = WAKE_ONLY.test(t) ? '' : t.replace(LEAD_WAKE, '').trim();
       if (rest.length >= 3 && !SLEEP.test(rest) && !WAKE_ONLY.test(rest)) { hfWake(''); jcSend(rest); }
-      else { vNext = null; hfWake('Ha bolo Mojahid.'); }
+      else { vNext = null; hfWake('হ্যাঁ বলো মুজাহিদ।'); }
     } else { vNext = null; if (t.length < 40) toast('শুনেছি: ' + t, 1500); }
     return;
   }
-  if (SLEEP.test(t)) { vNext = null; hfSleep('Okay, ami sleep-e gelam. Dorkar hole "Hey JC" bolo.'); return; }
-  if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('Ha bolo Mojahid, shunchi.'); return; } // only my name: never send it to the AI
+  if (SLEEP.test(t)) { vNext = null; hfSleep('ঠিক আছে, আমি ঘুমাচ্ছি। দরকার হলে "হেই জেসি" বলো।'); return; }
+  if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('হ্যাঁ বলো মুজাহিদ, শুনছি।'); return; } // only my name: never send it to the AI
   // awake but not for me: low-confidence or long talk without my name is background speech (TV, people nearby)
   const addressed = WAKE.test(t);
   if (!addressed && ((conf > 0 && conf < 0.55) || jcWords(t).length > 24)) { vNext = null; toast('Ignore: ' + t.slice(0, 40), 1200); return; }
@@ -1104,11 +1104,11 @@ function onHeard(t, conf) {
 // auto-sleep after 45s of silence while awake
 setInterval(() => {
   if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
-    hfSleep(jcAutoOpened ? '' : 'Onek khon chup, ami sleep-e gelam. "Hey JC" bolle abar jagbo.');
+    hfSleep(jcAutoOpened ? '' : 'অনেকক্ষণ চুপ, আমি ঘুমিয়ে গেলাম। "হেই জেসি" বললে আবার জাগব।');
 }, 2000);
 $('#jcTalk').addEventListener('change', (e) => handsFree(e.target.checked));
 $('#jcMic').addEventListener('click', () => {
-  if (hfOn && !hfAwake) { hfWake('Ha bolo Mojahid.'); return; }
+  if (hfOn && !hfAwake) { hfWake('হ্যাঁ বলো মুজাহিদ।'); return; }
   if (hfOn && cfg.jcAuto !== false) { hfSleep(''); return; } // auto mode: tap = sleep, keep listening for "Hey JC"
   handsFree(!hfOn, true);
 });
