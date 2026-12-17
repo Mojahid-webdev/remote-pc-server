@@ -914,7 +914,7 @@ function jcIsOpen() { return !$('#sheetJC').hidden; }
 function openJC(auto) {
   if (jcIsOpen()) return;
   jcAutoOpened = !!auto;
-  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcStt')) $('#jcStt').value = cfg.sttEngine || 'phone'; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
+  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcStt')) $('#jcStt').value = cfg.sttEngine || 'cloud'; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
   if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
   applyJcChat();
   if (!auto && !hfOn) handsFree(true, true);
@@ -967,7 +967,8 @@ function handsFree(on, awake) {
 /* ===== awake: phone's own Google Bangla recognizer (fast, live text). asleep: cloud recorder listens for "Hey JC" ===== */
 const SRC = window.SpeechRecognition || window.webkitSpeechRecognition;
 let sr = null, srWant = false, srT0 = 0;
-function usePhoneSR() { return !!SRC && cfg.sttEngine !== 'cloud'; }
+if (!cfg.sttV2) { cfg.sttEngine = 'cloud'; cfg.sttV2 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
+function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone'; }
 function micMode() {
   if (!hfOn || document.visibilityState !== 'visible') { srStop(); stopRec(); return; }
   if (hfAwake && usePhoneSR()) {
