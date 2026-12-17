@@ -984,13 +984,13 @@ function srStart() {
   const inp = $('#jcIn');
   r.onstart = () => { srT0 = performance.now(); hfSetDot(); };
   r.onresult = (e) => {
-    let fin = '', mid = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (mid += e.results[i][0].transcript));
+    let fin = '', mid = '', conf = 0;
+    for (let i = e.resultIndex; i < e.results.length; i++) { if (e.results[i].isFinal) { fin += e.results[i][0].transcript; conf = e.results[i][0].confidence || 0; } else mid += e.results[i][0].transcript; }
     if (mid && inp) inp.value = mid;
     if (fin) {
       if (inp) inp.value = '';
       const t = fin.trim();
-      if (t && !jcIsEcho(t)) { vNext = { ms: 0, srv: 0, sec: Math.round((performance.now() - srT0) / 100) / 10, model: 'phone' }; onHeard(t); }
+      if (t && !jcIsEcho(t)) { vNext = { ms: 0, srv: 0, sec: Math.round((performance.now() - srT0) / 100) / 10, model: 'phone' }; onHeard(t, conf); }
     }
   };
   r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { cfg.sttEngine = 'cloud'; saveCfg(); toast('Phone recognizer blocked, cloud STT use korchi', 2500); } };
@@ -1083,7 +1083,7 @@ async function sendClip(chunks, sec) {
   } catch { toast('STT connect hoy nai', 2500); }
   finally { vadBusy = false; hfSetDot(); }
 }
-function onHeard(t) {
+function onHeard(t, conf) {
   if (!hfAwake) {
     if (WAKE.test(t)) {
       const rest = WAKE_ONLY.test(t) ? '' : t.replace(LEAD_WAKE, '').trim();
@@ -1094,13 +1094,16 @@ function onHeard(t) {
   }
   if (SLEEP.test(t)) { vNext = null; hfSleep('Okay, ami sleep-e gelam. Dorkar hole "Hey JC" bolo.'); return; }
   if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('Ha bolo Mojahid, shunchi.'); return; } // only my name: never send it to the AI
+  // awake but not for me: low-confidence or long talk without my name is background speech (TV, people nearby)
+  const addressed = WAKE.test(t);
+  if (!addressed && ((conf > 0 && conf < 0.55) || jcWords(t).length > 24)) { vNext = null; toast('Ignore: ' + t.slice(0, 40), 1200); return; }
   hfIdle = Date.now();
   const q = t.replace(LEAD_WAKE, '').trim() || t;
   jcSend(q);
 }
 // auto-sleep after 45s of silence while awake
 setInterval(() => {
-  if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 20000 : 45000))
+  if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
     hfSleep(jcAutoOpened ? '' : 'Onek khon chup, ami sleep-e gelam. "Hey JC" bolle abar jagbo.');
 }, 2000);
 $('#jcTalk').addEventListener('change', (e) => handsFree(e.target.checked));

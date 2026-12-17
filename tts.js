@@ -65,11 +65,18 @@ async function googleTTS(text, voice) {
 }
 async function sarvamTTS(text) {
   const key = sarvamKey(); if (!key) throw new Error('no key');
-  const out = await post('https://api.sarvam.ai/text-to-speech',
-    { text, target_language_code: 'bn-IN', model: env('SARVAM_MODEL') || 'bulbul:v3', speaker: env('SARVAM_SPEAKER') || 'shubh', output_audio_codec: 'mp3' },
-    { 'content-type': 'application/json', 'api-subscription-key': key });
+  const base = { text, language_code: 'bn-IN', target_language_code: 'bn-IN', model: env('SARVAM_MODEL') || 'bulbul:v3',
+    speaker: env('SARVAM_SPEAKER') || 'shubh', pace: parseFloat(env('SARVAM_PACE') || '0.95'), enable_preprocessing: true };
+  const H = { 'content-type': 'application/json', 'api-subscription-key': key };
+  let out, type = 'audio/mpeg';
+  try { out = await post('https://api.sarvam.ai/text-to-speech', { ...base, output_audio_codec: 'mp3' }, H); }
+  catch (e) {
+    if (!/http (400|422)/.test(e.message)) throw e;
+    try { out = await post('https://api.sarvam.ai/text-to-speech', base, H); type = 'audio/wav'; } // plain default (wav)
+    catch (e2) { throw new Error('sarvam ' + String(e2.message).slice(0, 110)); }
+  }
   const j = JSON.parse(out.toString('utf8')); const b64 = j.audios && j.audios[0]; if (!b64) throw new Error('no audio');
-  return Buffer.from(b64, 'base64');
+  return { buf: Buffer.from(b64, 'base64'), type };
 }
 async function deepgramTTS(text) {
   const key = deepgramKey(); if (!key) throw new Error('no key');
@@ -98,7 +105,7 @@ async function getAudio(text, voice) {
   const errs = [];
   const chain = [
     ['google', () => googleTTS(text, voice)],
-    ['sarvam', () => sarvamTTS(text)],
+    ['sarvam', async () => (await sarvamTTS(text)).buf],
     ['deepgram', () => deepgramTTS(text)],
     ['edge', () => edge && edge.synthesize(text, { voice: 'bn-BD-PradeepNeural', rate: '-8%' })],
     ['gtrans', () => gtransTTS(text)],
@@ -149,7 +156,7 @@ const rest = new Map();
 const tErrs = [];
 const PROV = {
   gemini: (t) => geminiTTS(t),
-  sarvam: async (t) => ({ buf: await sarvamTTS(t), type: 'audio/mpeg' }),
+  sarvam: (t) => sarvamTTS(t),
   google: async (t) => ({ buf: await googleTTS(t, DEFAULT_VOICE), type: 'audio/mpeg' }),
   edge: async (t) => ({ buf: await edge.synthesize(t, { voice: 'bn-BD-PradeepNeural', rate: '-8%' }), type: 'audio/mpeg' }),
   'edge-en': async (t) => ({ buf: await edge.synthesize(t, { voice: 'en-US-AndrewNeural', rate: '-4%' }), type: 'audio/mpeg' }),
