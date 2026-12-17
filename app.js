@@ -897,6 +897,7 @@ function jcPickVoice(bn) {
   return v || null;
 }
 function jcFillVoices() {
+  if (!$('#jcVoiceBn')) return;
   const all = jcVoices();
   const fill = (sel, re, cur, key) => {
     const list = all.filter((v) => re.test(v.lang));
@@ -914,7 +915,7 @@ function jcIsOpen() { return !$('#sheetJC').hidden; }
 function openJC(auto) {
   if (jcIsOpen()) return;
   jcAutoOpened = !!auto;
-  openSheet('JC'); jcRenderLang(); jcFillVoices(); $('#jcSpeak').checked = !!cfg.jcSpeak; $('#jcTalk').checked = !!cfg.jcTalk; if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false; if ($('#jcStt')) $('#jcStt').value = cfg.sttEngine || 'cloud'; if ($('#jcServerVoice')) $('#jcServerVoice').checked = cfg.jcServerVoice !== false; if ($('#jcVoicePick')) $('#jcVoicePick').value = cfg.jcVoicePick || '';
+  openSheet('JC'); jcRenderLang(); if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false;
   if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
   applyJcChat();
   if (!auto && !hfOn) handsFree(true, true);
@@ -924,12 +925,11 @@ $('#btnJC').addEventListener('click', () => openJC(false));
 $('#jcStt') && $('#jcStt').addEventListener('change', (e) => { cfg.sttEngine = e.target.value; saveCfg(); micMode(); });
 $('#jcAuto') && $('#jcAuto').addEventListener('change', (e) => {
   cfg.jcAuto = e.target.checked; saveCfg();
-  if (cfg.jcAuto) { if (!hfOn) handsFree(true, false); } else if (!jcIsOpen()) handsFree(false);
+  if (cfg.jcAuto) { if (!hfOn) handsFree(true, false); } else handsFree(false);
 });
 $('#jcForm').addEventListener('submit', (e) => { e.preventDefault(); jcSend(jcIn.value); jcIn.value = ''; });
 $('#jcChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) jcSend(b.dataset.q); });
 $('#jcLang').addEventListener('click', () => { cfg.jcLang = cfg.jcLang === 'en-US' ? 'bn-BD' : 'en-US'; saveCfg(); jcRenderLang(); });
-$('#jcSpeak').addEventListener('change', (e) => { cfg.jcSpeak = e.target.checked; saveCfg(); });
 $('#jcServerVoice') && $('#jcServerVoice').addEventListener('change', (e) => { cfg.jcServerVoice = e.target.checked; saveCfg(); });
 $('#jcVoicePick') && $('#jcVoicePick').addEventListener('change', (e) => { cfg.jcVoicePick = e.target.value; saveCfg(); });
 $('#jcVoiceTest') && $('#jcVoiceTest').addEventListener('click', async () => {
@@ -959,7 +959,7 @@ function hfSleep(msg) {
 }
 function closeJC() { $('#sheetJC').hidden = true; jcAutoOpened = false; if (!cfg.jcAuto) handsFree(false); }
 function handsFree(on, awake) {
-  cfg.jcTalk = on; saveCfg(); $('#jcTalk').checked = on;
+  cfg.jcTalk = on; saveCfg();
   if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); micMode(); if (awake) jcAdd('jc', 'হ্যাঁ বলো মুজাহিদ, শুনছি।'); }
   else { hfOn = false; hfAwake = false; srStop(); stopRec(); }
   hfSetDot();
@@ -967,7 +967,7 @@ function handsFree(on, awake) {
 /* ===== awake: phone's own Google Bangla recognizer (fast, live text). asleep: cloud recorder listens for "Hey JC" ===== */
 const SRC = window.SpeechRecognition || window.webkitSpeechRecognition;
 let sr = null, srWant = false, srT0 = 0;
-if (!cfg.sttV2) { cfg.sttEngine = 'cloud'; cfg.sttV2 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
+if (cfg.sttV3 !== 1) { cfg.sttEngine = 'cloud'; cfg.jcSpeak = true; cfg.jcServerVoice = true; cfg.jcVoicePick = ''; cfg.sttV3 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
 function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone'; }
 function micMode() {
   if (!hfOn || document.visibilityState !== 'visible') { srStop(); stopRec(); return; }
@@ -1015,7 +1015,7 @@ async function startRec() {
   const src = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(2048, 1, 1);
   const rate = ctx.sampleRate, step = rate / 16000;
-  const pre = []; let preLen = 0; const PRE = Math.round(0.3 * 16000);
+  const pre = []; let preLen = 0; const PRE = Math.round(0.6 * 16000);
   let rec = null, recLen = 0, loud = 0, quiet = 0, noise = 0.004, speechMs = 0;
   const blockMs = 2048 / rate * 1000;
   node.onaudioprocess = (ev) => {
@@ -1038,7 +1038,7 @@ async function startRec() {
     rec.push(y); recLen += y.length;
     if (rms > thr * 0.7) { quiet = 0; speechMs += blockMs; } else quiet += blockMs;
     const sec = recLen / 16000;
-    if (quiet > 600 || sec > 15) {
+    if (quiet > 700 || sec > 15) {
       const clip = rec; rec = null; loud = 0;
       if (speechMs >= 250) sendClip(clip, sec);
     }
@@ -1107,7 +1107,6 @@ setInterval(() => {
   if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
     hfSleep(jcAutoOpened ? '' : 'অনেকক্ষণ চুপ, আমি ঘুমিয়ে গেলাম। "হেই জেসি" বললে আবার জাগব।');
 }, 2000);
-$('#jcTalk').addEventListener('change', (e) => handsFree(e.target.checked));
 $('#jcMic').addEventListener('click', () => {
   if (hfOn && !hfAwake) { hfWake('হ্যাঁ বলো মুজাহিদ।'); return; }
   if (hfOn && cfg.jcAuto !== false) { hfSleep(''); return; } // auto mode: tap = sleep, keep listening for "Hey JC"
