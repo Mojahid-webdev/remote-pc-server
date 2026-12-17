@@ -980,7 +980,7 @@ function srStart() {
   if (sr) return;
   const r = new SRC();
   r.lang = cfg.jcLang === 'en-US' ? 'en-US' : 'bn-BD';
-  r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+  r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
   const inp = $('#jcIn');
   r.onstart = () => { srT0 = performance.now(); hfSetDot(); };
   r.onresult = (e) => {
