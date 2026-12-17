@@ -320,6 +320,14 @@ function route(ws, msg, raw) {
       const out = { t: 'clip', text: str(msg.text, 30000) };
       return phones.forEach((p) => sendJSON(p, out));
     }
+    if (msg.t === 'llm') {
+      const id = str(msg.id, 40);
+      if (!voice || !Array.isArray(msg.msgs) || msg.msgs.length > 40) return sendJSON(ws, { t: 'llmr', id, ok: false, error: 'bad request' });
+      voice.llm(msg.msgs, Array.isArray(msg.tools) ? msg.tools : null)
+        .then((m) => sendJSON(ws, { t: 'llmr', id, ok: true, message: m }))
+        .catch((e) => sendJSON(ws, { t: 'llmr', id, ok: false, error: String((e && e.message) || 'err').slice(0, 120) }));
+      return;
+    }
     if (msg.t === 'sttr') {
       const f = sttWait.get(str(msg.id, 40));
       if (f) f(msg);

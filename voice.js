@@ -173,4 +173,22 @@ async function toSpeak(text) {
   return { speak: raw, ms: Date.now() - t0, via: 'fallback-raw' };
 }
 
-module.exports = { stt, toSpeak, bnDigits, noteErr, status: () => ({ groq: !!groqKey(), gemini: !!env('GEMINI_KEY'), cached: cache.size, errors: errs.slice() }) };
+/* LLM for the PC agent (Groq, key stays on Render). Returns the assistant message (may hold tool_calls). */
+async function llm(msgs, tools) {
+  const key = groqKey();
+  if (!key) throw new Error('GROQ_KEY nei');
+  let last;
+  for (const model of (env('AGENT_MODELS') || 'openai/gpt-oss-120b,llama-3.3-70b-versatile').split(',')) {
+    const body = { model: model.trim(), messages: msgs, temperature: 0.2, max_tokens: 700 };
+    if (tools && tools.length) { body.tools = tools; body.tool_choice = 'auto'; }
+    if (model.includes('gpt-oss')) body.reasoning_effort = 'low';
+    try {
+      const out = await request('POST', 'https://api.groq.com/openai/v1/chat/completions', Buffer.from(JSON.stringify(body)),
+        { Authorization: 'Bearer ' + key, 'content-type': 'application/json' }, 15000);
+      return JSON.parse(out.toString('utf8')).choices[0].message;
+    } catch (e) { last = e; noteErr('agent-llm:' + model, e); if (e.code === 401 || e.code === 403) break; }
+  }
+  throw last || new Error('llm fail');
+}
+
+module.exports = { stt, llm, toSpeak, bnDigits, noteErr, status: () => ({ groq: !!groqKey(), gemini: !!env('GEMINI_KEY'), cached: cache.size, errors: errs.slice() }) };
