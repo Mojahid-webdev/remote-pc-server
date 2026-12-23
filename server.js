@@ -280,6 +280,28 @@ const TO_AGENT = new Set([
   'copy', 'paste', 'setclip', 'power', 'getinfo', 'fack', 'jc', 'aikey', 'aiset', 'vlog',
 ]);
 
+/* PC off: JC can still talk (Groq key stays here). No tools, so it can never pretend to control the PC. */
+async function askOff(ws, msg) {
+  const id = str(msg.id, 40), q = str(msg.q, 500).trim();
+  const done = (ok, say) => sendJSON(ws, { t: 'jcr', id, ok, say });
+  const now = Date.now();
+  ws.asks = (ws.asks || []).filter((t) => now - t < 60000);
+  if (!q || !voice || ws.asks.length >= 15) return done(false, 'একটু পরে আবার বলো।');
+  ws.asks.push(now);
+  ws.talk = (ws.talk || []).slice(-8);
+  const sys = "You are JC, Mojahid's smart, warm personal assistant and friend (Dhaka, WordPress/Elementor developer). His PC is OFF now, so you cannot do anything on it: " +
+    'if he asks for a PC job, say the PC is off and he can say "পিসি অন করো". Everything else (talk, advice, ideas, writing, coding, maths) you answer yourself, helpfully and specifically. ' +
+    'You have no internet: for weather, news or prices say you cannot check now. Never invent facts. Reply in natural spoken Bangladeshi Bangla in Bangla script, calling him তুমি, ' +
+    '1 to 4 short sentences, one paragraph, no markdown. Dhaka time now: ' + new Date().toLocaleString('en-GB', { timeZone: 'Asia/Dhaka' });
+  try {
+    const m = await voice.llm([{ role: 'system', content: sys }, ...ws.talk, { role: 'user', content: q }], null);
+    const say = String((m && m.content) || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!say) throw new Error('empty');
+    ws.talk.push({ role: 'user', content: q }, { role: 'assistant', content: say });
+    done(true, say);
+  } catch { done(false, 'এআই এখন উত্তর দিচ্ছে না, একটু পরে আবার বলো।'); }
+}
+
 function route(ws, msg, raw) {
   const { role } = ws.meta;
   if (msg.t === 'ping') return sendJSON(ws, { t: 'pong', ts: msg.ts });
@@ -299,6 +321,7 @@ function route(ws, msg, raw) {
         sendJSON(ws, { t: 'toast', text: 'PC offline' });
       return;
     }
+    if (msg.t === 'ask') return void askOff(ws, msg);
     if (msg.t === 'wake') {
       const id = str(msg.id, 40) || crypto.randomBytes(4).toString('hex');
       const mac = str(msg.mac, 40);

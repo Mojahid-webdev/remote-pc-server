@@ -758,12 +758,13 @@ function jcSend(q) {
     if (state.agent) return jcLocal('পিসি তো এখনই চালু আছে।');
     return jcWake();
   }
-  if (!state.agent) { const r = jcOffline(q); return jcLocal(r || 'পিসি এখন বন্ধ, তাই পিসির কাজ করতে পারছি না। চালু করতে বলো, "পিসি অন করো"। তার আগে তোমার সাথে কথা বলতে পারি।'); }
+  const local = state.agent ? '' : jcOffline(q);
+  if (local) return jcLocal(local);
   const id = String(Date.now());
   jcMine.add(id);
   jcTurns.set(id, { t0: performance.now(), stt: vNext });
   vNext = null;
-  tx({ t: 'jc', q, id });
+  tx({ t: state.agent ? 'jc' : 'ask', q, id }); // PC off: the relay's AI answers
 }
 const jcTurns = new Map();
 let vNext = null; // STT timing of the utterance that is about to be sent
@@ -824,7 +825,8 @@ let jcAudio = null;
 function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; micMode(); }, 300); }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
-const SAY_CACHE = 'jc-say-v1';
+const SAY_CACHE = 'jc-say-v2'; // v2: Bangladeshi voice, drop the old recordings
+try { caches.delete('jc-say-v1'); } catch {}
 async function sayAudio(text, force) {
   const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
   const url = '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
