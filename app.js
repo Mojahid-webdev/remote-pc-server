@@ -814,13 +814,13 @@ function jcSend(q) {
   q = (q || '').trim().slice(0, 300);
   if (!q) return;
   jcAdd('me', q);
+  if (lv.mode === 'live') { if (hfSpeaking) lv.skip = lv.n; lvStopSound(); lv.jc = null; lv.typed = true; return tx({ t: 'lv', k: 'text', s: q }); }
   if (jcIsPowerOn(q)) {
     if (state.agent) return jcLocal('পিসি তো এখনই চালু আছে।');
     return jcWake();
   }
   const local = state.agent ? '' : jcOffline(q);
   if (local) return jcLocal(local);
-  if (lv.mode === 'live') { if (hfSpeaking) lv.skip = lv.n; lvStopSound(); lv.jc = null; lv.typed = true; return tx({ t: 'lv', k: 'text', s: q }); }
   const id = String(Date.now());
   jcMine.add(id);
   jcTurns.set(id, { t0: performance.now(), stt: vNext });
@@ -1172,9 +1172,10 @@ function listener(rate) {
 }
 /* ===== live JC: the PC's JC (Gemini Live) through this phone. He can break in at any moment. Falls back to the way above ===== */
 const lv = { mode: '', g: 0, n: 0, skip: -1, hold: [], held: 0, src: new Set(), env: [], at: 0, ctx: null, ended: true, leave: false, busy: 0, me: null, jc: null, typed: false, t: 0, badTill: 0, open: false, quiet: 0, deaf: 0, last: {} };
-function lvSync() { // on when JC is on, the PC is there and the page is visible
-  const want = hfOn && authed && state.agent && cfg.jcLive !== false && document.visibilityState === 'visible' && Date.now() > lv.badTill;
-  if (!want) { if (lv.mode && !(authed && state.agent)) lvReset(); return; }
+function lvSync() { // on when JC is on and the page is visible. PC on: the PC's JC. PC off: the server's JC, same voice
+  if (lv.pc !== !!state.agent) { lv.pc = !!state.agent; lv.badTill = 0; lvOff(); } // the PC came or went: the other one takes over
+  const want = hfOn && authed && cfg.jcLive !== false && document.visibilityState === 'visible' && Date.now() > lv.badTill;
+  if (!want) { if (lv.mode && !authed) lvReset(); return; }
   if (lv.mode) return;
   if (!lv.ctx) { try { lv.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } }
   lv.ctx.resume().catch(() => {});
@@ -1206,6 +1207,12 @@ function lvMsg(m) {
   else if (m.t === 'done') { lv.ended = true; lv.me = lv.jc = null; lv.typed = false; }
   else if (m.t === 'stop') { lv.skip = Math.max(lv.skip, m.n || 0); lv.jc = null; lvStopSound(); }
   else if (m.t === 'sleep') { lv.leave = true; lv.t = Date.now(); }
+  else if (m.t === 'pcon') lvPcOn();
+}
+function lvPcOn() { // he asked JC to switch the PC on; JC itself says so, here only the signal
+  if (!normMac(cfg.mac)) return jcAdd('jc', 'পিসির ম্যাক অ্যাড্রেস সেভ নেই। পিসি একবার চালু করে অ্যাপে ঢুকলে নিজেই সেভ হয়।');
+  tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) }); wakePending = Date.now();
+  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; jcAdd('jc', 'পিসি এখনও অফলাইন।'); } }, 90000);
 }
 function lvPlay(b64) {
   const c = lv.ctx; if (!c) return;

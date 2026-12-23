@@ -14,6 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 let tts = null; try { tts = require('./tts'); } catch (e) { console.error('tts load failed', e.message); }
+let live = null; try { live = require('./live'); live.check(); } catch (e) { console.error('live load failed', e.message); }
 let voice = null; try { voice = require('./voice'); } catch (e) { console.error('voice load failed', e.message); }
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -35,7 +36,7 @@ function tokenOk(t) {
 const FLAT = !fs.existsSync(path.join(__dirname, 'public'));
 const PUBLIC = FLAT ? __dirname : path.join(__dirname, 'public');
 const SERVE_EXT = new Set(['.html', '.js', '.css', '.webmanifest', '.png', '.svg', '.ico']);
-const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'edge-gec.js', 'voice.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
+const DENY = new Set(['server.js', 'tts.js', 'edge-tts.js', 'edge-gec.js', 'voice.js', 'live.js', 'tts_key.txt', 'sarvam_key.txt', 'deepgram_key.txt', 'tts_meter.json', 'package.json', 'package-lock.json', 'render.yaml']);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -78,7 +79,7 @@ const server = http.createServer((req, res) => {
   if (p === '/stt' || p === '/say') return voiceRoute(p, req, res);
   if (p === '/tts-status') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    return res.end(JSON.stringify(tts ? { ...tts.status(), voice: voice ? voice.status() : null } : { error: 'tts not loaded' }));
+    return res.end(JSON.stringify(tts ? { ...tts.status(), voice: voice ? voice.status() : null, live: live ? live.state : null } : { error: 'tts not loaded' }));
   }
   if (p === '/health') {
     res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
@@ -260,6 +261,7 @@ function relayFrame(buf) {
 function unregister(ws) {
   if (!ws.meta) return;
   phones.delete(ws);
+  if (ws.own) { ws.own.off(); ws.own = null; }
   if (ws.meta.role === 'phone' && ws.meta.lv) sendJSON(agent, { t: 'lv', from: ws.meta.id, k: 'off' });
   if (ws.meta.role === 'phone' && ws.meta.view && !anyViewer()) sendJSON(agent, { t: 'view', on: false });
   if (helpers.delete(ws)) broadcastPresence();
@@ -333,7 +335,24 @@ function route(ws, msg, raw) {
     if (msg.t === 'ask') return void askOff(ws, msg);
     if (msg.t === 'lv') { // live talk with JC: this phone's microphone -> PC
       const k = str(msg.k, 6);
-      if (k === 'on' && !agentLive()) return sendJSON(ws, { t: 'lv', m: { t: 'mode', m: 'clip', g: Number(msg.g) || 0 } });
+      if (ws.own && (k === 'on' || k === 'off')) { ws.own.off(); ws.own = null; if (k === 'off') return; }
+      if (k === 'on' && !agentLive()) { // PC off: the relay runs JC itself, same voice
+        const g = Number(msg.g) || 1, now = Date.now();
+        ws.ons = (ws.ons || []).filter((t) => now - t < 60000);
+        if (!live || ws.ons.length >= 10) return sendJSON(ws, { t: 'lv', m: { t: 'mode', m: 'clip', g } });
+        ws.ons.push(now); ws.meta.lv = false;
+        ws.own = new live.Live((m) => sendJSON(ws, { t: 'lv', m }), () => {
+          if (agentLive()) return 'the PC is already on';
+          if (![...helpers].some((h) => h.readyState === 1)) return 'NOT DONE: no helper device is online at his home, so the PC cannot be switched on from here. Tell him so.';
+          sendJSON(ws, { t: 'lv', m: { t: 'pcon', g } });
+          return 'the signal is being sent; if it works the PC is up in one to two minutes. Do not say it is on already.';
+        });
+        return ws.own.on(g);
+      }
+      if (ws.own) {
+        if (k === 'aud') ws.own.audio(str(msg.b, 90000), !!msg.v); else if (k === 'end') ws.own.quiet(); else if (k === 'text') ws.own.text(str(msg.s, 300));
+        return;
+      }
       if (k === 'on') ws.meta.lv = true; else if (!ws.meta.lv) return;
       if (k === 'off') ws.meta.lv = false;
       const o = { t: 'lv', from: ws.meta.id, k, g: Number(msg.g) || 0 };
