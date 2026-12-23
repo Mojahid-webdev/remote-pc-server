@@ -282,7 +282,7 @@ function cleanInfo(m) {
     : [];
   const screen =
     Array.isArray(m.screen) && m.screen.length === 2 ? m.screen.map((n) => Number(n) || 0) : null;
-  return { host: str(m.host, 60), screen, adapters };
+  return { host: str(m.host, 60), screen, adapters, priv: m.priv === true };
 }
 
 // message types a phone may send to the PC agent

@@ -104,6 +104,7 @@ function onMsg(m) {
       state.agent = m.agent; state.agentName = m.agentName || '';
       state.helpers = m.helpers || []; state.info = m.info;
       if (!state.agent) clearScreen();
+      if (state.info && typeof state.info.priv === 'boolean' && cfg.jcPrivate !== state.info.priv) { cfg.jcPrivate = state.info.priv; saveCfg(); hfSetDot(true); }
       lvSync();
       autoMac(); renderStatus(); renderAdapters(); sendView();
       if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'পিসি চালু হয়েছে।'); }
@@ -1054,12 +1055,12 @@ const NAME_ONLY = new RegExp('^\\s*' + NAME + '$', 'iu');
 const LEAD_NAME = new RegExp('^\\s*' + NAME, 'iu'); // only the whole name: never cut "Hi" out of "Hindi"
 const CLOSING = /^\s*(ok |ওকে )?(thik ache|ঠিক আছে|ar kichu na|আর কিছু না|ar lagbe na|আর লাগবে না|thanks|thank you|ধন্যবাদ|থ্যাংক ইউ)[\s.,!।]*$/i;
 
-function hfSetDot() {
+function hfSetDot(force) {
   const b = $('#jcMic'); if (!b) return;
   const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size || lv.busy > Date.now()) ? 'busy' : mic || sr ? 'on' : 'wait';
-  if (b.dataset.st === st) return;
+  if (b.dataset.st === st && force !== true) return;
   b.dataset.st = st; b.setAttribute('aria-pressed', String(hfOn));
-  $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'মাইক চালু হচ্ছে…' }[st];
+  $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'মাইক চালু হচ্ছে…' }[st] + (cfg.jcPrivate ? ' · গোপন মোড' : '');
   $('#jcTog').textContent = hfOn ? 'বন্ধ করো' : 'চালু করো';
 }
 function handsFree(on) {
@@ -1071,7 +1072,7 @@ function handsFree(on) {
 const SRC = window.SpeechRecognition || window.webkitSpeechRecognition;
 let sr = null, srWant = false, srT0 = 0;
 if (cfg.sttV3 !== 1) { cfg.sttEngine = 'cloud'; cfg.jcSpeak = true; cfg.jcServerVoice = true; cfg.jcVoicePick = ''; cfg.sttV3 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
-function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone'; }
+function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone' && !cfg.jcPrivate; } // the phone's own recognizer is Google's
 function micMode() {
   if (!hfOn || document.visibilityState !== 'visible') { lvOff(); srStop(); stopRec(); return; }
   lvSync();
@@ -1174,7 +1175,8 @@ function listener(rate) {
 const lv = { mode: '', g: 0, n: 0, skip: -1, hold: [], held: 0, src: new Set(), env: [], at: 0, ctx: null, ended: true, leave: false, busy: 0, me: null, jc: null, typed: false, t: 0, badTill: 0, open: false, quiet: 0, deaf: 0, last: {} };
 function lvSync() { // on when JC is on and the page is visible. PC on: the PC's JC. PC off: the server's JC, same voice
   if (lv.pc !== !!state.agent) { lv.pc = !!state.agent; lv.badTill = 0; lvOff(); } // the PC came or went: the other one takes over
-  const want = hfOn && authed && cfg.jcLive !== false && document.visibilityState === 'visible' && Date.now() > lv.badTill;
+  // private mode and PC off: the older way (Groq + Microsoft voice), nothing to Google
+  const want = hfOn && authed && (state.agent || !cfg.jcPrivate) && cfg.jcLive !== false && document.visibilityState === 'visible' && Date.now() > lv.badTill;
   if (!want) { if (lv.mode && !authed) lvReset(); return; }
   if (lv.mode) return;
   if (!lv.ctx) { try { lv.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } }
