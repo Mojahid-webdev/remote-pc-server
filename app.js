@@ -526,6 +526,7 @@ $('#hFull').addEventListener('click', async () => {
   const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
   $('#hFull').textContent = on ? '✕ EXIT' : '⛶ FULL';
   $('#scrArea').classList.toggle('full', on);
+  (on ? $('#scrArea') : pad).appendChild($('.hud')); // full screen shows only the picture area, so the buttons go along
   if (!on) { try { screen.orientation.unlock(); } catch {} }
   sizeCanvas(); sendView();
 }));
@@ -546,7 +547,7 @@ function flush() {
 }
 const schedule = () => { if (!raf) raf = requestAnimationFrame(flush); };
 pad.addEventListener('pointerdown', (e) => {
-  if (e.target.closest('.mode-chip')) return;
+  if (e.target.closest('.mode-chip, .hud button')) return;
   e.preventDefault();
   try { pad.setPointerCapture(e.pointerId); } catch {}
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });

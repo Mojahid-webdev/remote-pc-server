@@ -65,8 +65,9 @@ main.nokb .area-kb{display:none}
   font:800 12px var(--mono);letter-spacing:.3em;color:var(--mut);
   background-image:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--accent) 18%,transparent) 1px,transparent 0);background-size:20px 20px}
 .scr-empty.off{display:none}
-/* zoom / full / fps sit under the picture, never on it */
-.hud{flex:none;display:flex;gap:6px;align-items:center}
+/* zoom / full / fps live in the empty top strip of the trackpad: they cost the PC picture no space */
+.hud{position:absolute;left:28px;right:28px;top:9px;z-index:2;display:flex;gap:6px;align-items:center;pointer-events:none}
+.hud button{pointer-events:auto}
 .hchip{height:30px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--key);
   border:1px solid var(--line-strong);border-radius:6px;font:800 10.5px var(--mono);letter-spacing:.08em;color:var(--text)}
 .hchip.btn{border-color:var(--accent-dim);color:var(--text)}
@@ -91,6 +92,8 @@ main.nokb .area-kb{display:none}
   pointer-events:none;font:600 10.5px var(--mono);color:var(--mut);letter-spacing:.04em;padding:0 30px}
 .pad-hint b{color:var(--text);font-size:12px;letter-spacing:.3em;font-weight:800}
 #pad.touch .pad-hint{opacity:.25}
+#pad{container-type:size}
+@container (max-height:170px){.pad-hint{top:40px}.pad-hint span{display:none}}
 .mode-chip{position:absolute;right:12px;top:12px;height:24px;padding:0 9px;background:var(--bg);
   border:1px solid var(--accent);color:var(--accent);border-radius:4px;font:800 10.5px var(--mono);letter-spacing:.12em;z-index:2}
 
@@ -226,7 +229,7 @@ main.nokb .area-kb{display:none}
 .area-scr.full{width:100vw;height:100vh;height:100dvh;background:#000;gap:0}
 .area-scr.full .scr-box{flex:1;min-width:0;min-height:0;width:auto;max-height:none;margin:0;aspect-ratio:auto;border:0;border-radius:0}
 .area-scr.full .c{display:none}
-.area-scr.full .hud{padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
+.area-scr.full .hud{position:static;flex:none;padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
 /* phones are wider than 16:9 when held sideways: use that spare strip, so the picture keeps its full height */
 @media (orientation:landscape){
   .area-scr.full{flex-direction:row}
