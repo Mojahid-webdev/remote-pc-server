@@ -43,16 +43,16 @@
 
   <main>
     <!-- 1. PC screen -->
-    <section class="area-scr">
+    <section class="area-scr" id="scrArea">
       <div id="scrBox" class="scr-box">
         <canvas id="scr"></canvas>
         <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
-        <div class="hud">
-          <button class="hchip btn" id="hZoom" type="button">ZOOM 1×</button>
-          <button class="hchip btn" id="hFull" type="button">⛶ FULL</button>
-          <span class="hchip" id="hFps">0 FPS</span>
-        </div>
         <div id="scrEmpty" class="scr-empty">PC OFFLINE</div>
+      </div>
+      <div class="hud">
+        <button class="hchip btn" id="hZoom" type="button">ZOOM 1×</button>
+        <button class="hchip btn" id="hFull" type="button">⛶ FULL</button>
+        <span class="hchip" id="hFps">0 FPS</span>
       </div>
     </section>
 

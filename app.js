@@ -109,7 +109,7 @@ function onMsg(m) {
       if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'PC chalu hoyeche.'); }
       break;
     }
-    case 'cur': cur = { x: m.x, y: m.y }; break;
+    case 'cur': moveCur(m.x, m.y); break;
     case 'toast': toast(m.text); break;
     case 'jcr': jcReply(m); break;
     case 'clip': onClip(m.text); break;
@@ -282,6 +282,43 @@ function sizeCanvas() {
   cv.height = Math.max(2, Math.round(r.height * dpr));
   dirty = true;
 }
+/* The PC sends cursor positions in steps; the phone glides between them.
+   Zoomed in, the picture follows the cursor so it never leaves the visible part. */
+let follow = false, followHold = 0, lastT = 0;
+const FOLLOW_EDGE = 0.3;                     // cursor roams the middle 40%, then the picture moves
+function moveCur(x, y) {
+  if (cur && cur.x === x && cur.y === y) return;
+  const first = !cur;
+  cur = { x, y };
+  if (!first && vz > 1.01 && performance.now() > followHold) follow = true;
+}
+function fit() {
+  const W = cv.width, H = cv.height, s = Math.min(W / frame.width, H / frame.height);
+  const dw = frame.width * s, dh = frame.height * s;
+  return { W, H, dw, dh, ox: (W - dw) / 2, oy: (H - dh) / 2 };
+}
+const curPx = (f, p) => [f.ox + ((p.x - reg.rx) / reg.rw) * f.dw, f.oy + ((p.y - reg.ry) / reg.rh) * f.dh];
+function glide(dt) {
+  if (!cur) return;
+  if (!disp) { disp = { x: cur.x, y: cur.y }; dirty = true; }
+  else if (disp.x !== cur.x || disp.y !== cur.y) {
+    const k = 1 - Math.exp(-dt / 35), dx = cur.x - disp.x, dy = cur.y - disp.y;
+    disp = Math.hypot(dx, dy) < 0.4 ? { x: cur.x, y: cur.y } : { x: disp.x + dx * k, y: disp.y + dy * k };
+    dirty = true;
+  }
+  if (!follow) return;
+  if (vz <= 1.01 || !frame || !reg) { follow = false; return; }
+  const f = fit(), [px, py] = curPx(f, disp), k = 1 - Math.exp(-dt / 70);
+  const need = (v, size) => (v < size * FOLLOW_EDGE ? size * FOLLOW_EDGE - v : v > size * (1 - FOLLOW_EDGE) ? size * (1 - FOLLOW_EDGE) - v : 0);
+  const ox = vpx, oy = vpy;
+  vpx += need(vpx + px * vz, f.W) * k; vpy += need(vpy + py * vz, f.H) * k;
+  // a very fast swipe: catch up at once instead of letting the cursor slip out of view
+  const keep = (v, size) => (v < size * 0.04 ? size * 0.04 - v : v > size * 0.96 ? size * 0.96 - v : 0);
+  vpx += keep(vpx + px * vz, f.W); vpy += keep(vpy + py * vz, f.H);
+  clampPan(f.W, f.H, f.dw, f.dh, f.ox, f.oy);
+  if (Math.hypot(vpx - ox, vpy - oy) > 0.3) dirty = true;
+  else if (disp.x === cur.x && disp.y === cur.y) follow = false;
+}
 function drawCursor(c, px, py, u) {
   const s = 0.8 * u;
   c.save();
@@ -326,21 +363,27 @@ function render() {
       cx2.beginPath(); cx2.arc(qx, qy, R, 0, 6.2832);
       cx2.strokeStyle = cfg.accent; cx2.lineWidth = 1 * u; cx2.stroke();
     }
-    drawCursor(cx2, qx, qy, u);
   }
   cx2.restore();
+  if (disp) { // drawn outside the zoom, so the pointer keeps one size at every zoom level
+    const [px, py] = curPx({ ox, oy, dw, dh }, disp);
+    const qx = Math.min(Math.max(px, ox + 2), ox + dw - 2), qy = Math.min(Math.max(py, oy + 2), oy + dh - 2);
+    drawCursor(cx2, vpx + qx * vz, vpy + qy * vz, u);
+  }
 }
 function clampPan(W, H, dw, dh, ox, oy) {
   if (vz <= 1.001) { vz = 1; vpx = 0; vpy = 0; return; }
   // keep the scaled picture covering the viewport (no black gaps)
   const minX = W - (ox + dw) * vz, maxX = -ox * vz;
   const minY = H - (oy + dh) * vz, maxY = -oy * vz;
-  vpx = Math.min(maxX, Math.max(minX, vpx));
-  vpy = Math.min(maxY, Math.max(minY, vpy));
+  // an axis where the picture is still smaller than the view stays centred
+  vpx = minX > maxX ? (minX + maxX) / 2 : Math.min(maxX, Math.max(minX, vpx));
+  vpy = minY > maxY ? (minY + maxY) / 2 : Math.min(maxY, Math.max(minY, vpy));
 }
 function loop() {
   requestAnimationFrame(loop);
-  if (cur && (!disp || disp.x !== cur.x || disp.y !== cur.y)) { disp = { x: cur.x, y: cur.y }; dirty = true; }
+  const now = performance.now(), dt = Math.min(100, now - lastT); lastT = now;
+  glide(dt);
   if (!dirty) return;
   dirty = false;
   render(); renderView();
@@ -378,6 +421,7 @@ window.addEventListener('resize', sizeCanvas);
   box.addEventListener('touchstart', (e) => {
     if (!cfg.live || !state.agent || !frame) return;
     for (const t of e.changedTouches) tp.set(t.identifier, { x: t.clientX, y: t.clientY });
+    follow = false; followHold = Infinity; // the finger is in charge of the view
     if (tp.size === 1) { const t = e.touches[0]; start = { x: t.clientX, y: t.clientY, px: t.clientX, py: t.clientY }; moved = false; t0 = performance.now(); }
     else if (tp.size === 2 && handZoom()) {
       const [a, b] = [...e.touches];
@@ -419,6 +463,7 @@ window.addEventListener('resize', sizeCanvas);
   }, { passive: false });
   function up(e) {
     for (const t of e.changedTouches) tp.delete(t.identifier);
+    if (!tp.size) followHold = performance.now() + 900; // a tap must not shift the picture under the next tap
     if (tp.size) {
       const t = e.touches[0];
       if (t && start) { start.px = t.clientX; start.py = t.clientY; start.x = t.clientX; start.y = t.clientY; }
@@ -452,16 +497,22 @@ $('#hZoom').addEventListener('click', () => {
   const Z = [1, 2, 3];
   const cur = Math.max(1, Math.round(vz));
   const nz = Z[(Z.indexOf(cur) + 1) % Z.length];
-  // zoom around the centre of the canvas
-  const cxp = cv.width / 2, cyp = cv.height / 2;
-  vpx = cxp - ((cxp - vpx) / vz) * nz;
-  vpy = cyp - ((cyp - vpy) / vz) * nz;
+  // the cursor goes to the middle; without one, zoom around the centre
+  if (disp && frame && reg) {
+    const [px, py] = curPx(fit(), disp);
+    vpx = cv.width / 2 - px * nz; vpy = cv.height / 2 - py * nz;
+  } else {
+    const cxp = cv.width / 2, cyp = cv.height / 2;
+    vpx = cxp - ((cxp - vpx) / vz) * nz;
+    vpy = cyp - ((cyp - vpy) / vz) * nz;
+  }
+  follow = false;
   vz = nz; if (vz <= 1.01) { vz = 1; vpx = vpy = 0; }
   dirty = true; renderView(); buzz(10);
 });
 /* movie mode: full screen, landscape, smoother picture */
 $('#hFull').addEventListener('click', async () => {
-  const box = $('#scrBox');
+  const box = $('#scrArea');
   try {
     if (document.fullscreenElement || document.webkitFullscreenElement) {
       await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
@@ -474,6 +525,7 @@ $('#hFull').addEventListener('click', async () => {
 ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => document.addEventListener(ev, () => {
   const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
   $('#hFull').textContent = on ? '✕ EXIT' : '⛶ FULL';
+  $('#scrArea').classList.toggle('full', on);
   if (!on) { try { screen.orientation.unlock(); } catch {} }
   sizeCanvas(); sendView();
 }));

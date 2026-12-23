@@ -44,7 +44,7 @@ button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
 /* portrait: screen / keyboard / controls (top -> bottom) */
 main{display:grid;gap:6px;padding:6px 8px 8px;min-height:0;
   grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"scr" "kb" "ctl"}
-.area-scr{grid-area:scr;min-width:0}
+.area-scr{grid-area:scr;min-width:0;display:flex;flex-direction:column;gap:6px}
 .area-kb{grid-area:kb;min-width:0}
 .area-ctl{grid-area:ctl;min-height:0;display:flex;flex-direction:column;gap:6px}
 main.nokb .area-kb{display:none}
@@ -65,10 +65,11 @@ main.nokb .area-kb{display:none}
   font:800 12px var(--mono);letter-spacing:.3em;color:var(--mut);
   background-image:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--accent) 18%,transparent) 1px,transparent 0);background-size:20px 20px}
 .scr-empty.off{display:none}
-.hud{position:absolute;left:14px;right:14px;bottom:12px;display:flex;gap:5px;align-items:center;pointer-events:none}
-.hchip{height:22px;padding:0 7px;display:inline-flex;align-items:center;background:color-mix(in srgb,var(--bg) 78%,transparent);
-  border:1px solid var(--line-strong);border-radius:4px;font:800 9.5px var(--mono);letter-spacing:.08em;color:var(--text)}
-.hchip.btn{pointer-events:auto;border-color:var(--accent-dim);color:var(--mut)}
+/* zoom / full / fps sit under the picture, never on it */
+.hud{flex:none;display:flex;gap:6px;align-items:center}
+.hchip{height:30px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--key);
+  border:1px solid var(--line-strong);border-radius:6px;font:800 10.5px var(--mono);letter-spacing:.08em;color:var(--text)}
+.hchip.btn{border-color:var(--accent-dim);color:var(--text)}
 .hchip.btn.on{color:var(--accent);border-color:var(--accent)}
 #hFps{margin-left:auto;color:var(--mut)}
 
@@ -190,7 +191,7 @@ main.nokb .area-kb{display:none}
 @media (max-aspect-ratio:5/4){
   main.nokb{grid-template-rows:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"scr" "ctl"}
   main.nokb .area-scr{min-height:0}
-  main.nokb .scr-box{aspect-ratio:auto;height:100%;max-height:none}
+  main.nokb .scr-box{aspect-ratio:auto;flex:1;min-height:0;max-height:none}
 }
 
 /* JC assistant */
@@ -222,9 +223,18 @@ main.nokb .area-kb{display:none}
 .jc-box{overflow-y:auto}
 
 /* movie mode: the PC screen fills the phone */
-.scr-box:fullscreen{max-height:none;width:100vw;height:100vh;aspect-ratio:auto;border:0;border-radius:0;background:#000}
-.scr-box:-webkit-full-screen{max-height:none;width:100vw;height:100vh;aspect-ratio:auto;border:0;border-radius:0;background:#000}
-.scr-box:fullscreen .c,.scr-box:fullscreen .jc-fab{display:none}
+.area-scr.full{width:100vw;height:100vh;height:100dvh;background:#000;gap:0}
+.area-scr.full .scr-box{flex:1;min-width:0;min-height:0;width:auto;max-height:none;margin:0;aspect-ratio:auto;border:0;border-radius:0}
+.area-scr.full .c{display:none}
+.area-scr.full .hud{padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
+/* phones are wider than 16:9 when held sideways: use that spare strip, so the picture keeps its full height */
+@media (orientation:landscape){
+  .area-scr.full{flex-direction:row}
+  .area-scr.full .scr-box{align-self:stretch}
+  .area-scr.full .hud{flex-direction:column;width:88px;padding:10px 6px}
+  .area-scr.full .hchip{width:100%;height:38px;padding:0 4px}
+  .area-scr.full #hFps{margin:auto 0 0}
+}
 
 .ai-in{width:100%;height:42px;margin-top:6px;padding:0 10px;background:var(--bg);color:var(--fg,#e8ece4);border:1px solid var(--line,#2a2f2a);border-radius:10px;font:500 14px var(--mono,monospace)}
 #aiOut{margin-top:6px;font-size:12px;line-height:1.4}
