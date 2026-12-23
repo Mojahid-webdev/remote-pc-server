@@ -217,10 +217,15 @@ main.nokb .area-kb{display:none}
 .jc-row button{height:46px;min-width:46px;display:grid;place-items:center;background:var(--key);border:1px solid var(--line-strong);border-radius:6px}
 .jc-lang{font:800 11px var(--mono);letter-spacing:.08em}
 .jc-send{background:var(--accent)!important;color:var(--on);border-color:var(--accent)!important}
-.jc-mic.on{background:var(--danger);color:var(--on);border-color:var(--danger);animation:jcp 1s infinite}
-.jc-mic.on{background:var(--mut);color:var(--on);border-color:var(--mut);animation:none}
-.jc-mic.awake{background:var(--danger);border-color:var(--danger);animation:jcp 1s infinite}
-.jc-mic.busy{background:var(--accent);border-color:var(--accent);color:var(--on);animation:none}
+.jc-power{display:flex;align-items:center;gap:10px;height:54px;padding:0 8px 0 14px;border-radius:8px;background:var(--key);border:1.5px solid var(--accent);color:var(--text);font:700 14px var(--sans)}
+.jc-power svg{flex:none;color:var(--accent)}
+.jc-power span{flex:1;text-align:left}
+.jc-power b{flex:none;padding:9px 13px;border-radius:6px;background:var(--danger);color:var(--on);font:800 13px var(--sans)}
+.jc-power[data-st=off]{border-color:var(--line-strong)}
+.jc-power[data-st=off] svg{color:var(--mut)}
+.jc-power[data-st=off] b{background:var(--accent)}
+.jc-power[data-st=hear]{background:color-mix(in srgb,var(--accent) 22%,var(--key))}
+.jc-power[data-st=hear] svg,.jc-power[data-st=busy] svg{animation:jcp 1s infinite}
 @keyframes jcp{50%{opacity:.55}}
 .field select{height:44px;padding:0 10px;background:var(--bg);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font:600 13px var(--sans);width:100%}
 .jc-box{overflow-y:auto}

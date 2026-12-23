@@ -96,7 +96,6 @@ function onMsg(m) {
         pingTimer = setInterval(() => tx({ t: 'ping', ts: performance.now() }), 3000);
         tx({ t: 'ping', ts: performance.now() });
         renderStatus(); sendView();
-        if (cfg.jcAuto !== false && !hfOn) handsFree(true, false);
       }
       break;
     case 'pong': lat = Math.round(performance.now() - m.ts); renderStatus(); break;
@@ -834,12 +833,11 @@ const jcWords = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu
 const YES_NO = /^\s*(হ্যাঁ|হ্যা|জি|জ্বি|জী|হ্যাঁ করো|হ্যাঁ দাও|yes|ha|haa|না|নাহ|থাক|no|na)[\s.,!।]*$/i;
 let jcAskT = 0; // JC just asked "… হ্যাঁ বলো"
 const jcAnswers = (t) => Date.now() - jcAskT < 60000 && YES_NO.test(t);
-function jcIsEcho(t) {
-  if (Date.now() - jcSpeakEnd < 900) return true;
+function jcIsEcho(t, at) { // at = when this utterance started
   if (jcAnswers(t)) return false; // "হ্যাঁ" is also in JC's own question, but this is the answer
+  if ((at || Date.now()) - jcSpeakEnd > 350) return false; // the mic is closed while JC talks, only the tail can leak in
   const a = jcWords(t), b = new Set(jcWords(jcLastSpoken));
-  if (!a.length || !b.size || Date.now() - jcSpeakEnd > 20000) return false;
-  return a.filter((w) => b.has(w)).length / a.length >= 0.5;
+  return a.length > 0 && a.filter((w) => b.has(w)).length / a.length >= 0.7;
 }
 /* "pc on koro / pc open / পিসি চালু" etc. is handled here on the phone: when the PC is off there is no agent to listen */
 function jcIsPowerOn(q) {
@@ -876,16 +874,20 @@ function jcReply(m) {
   if (String(m.id || '').startsWith('ai')) { const o = $('#aiOut'); if (o) o.textContent = m.say || ''; toast(m.say || '', 4000); return; }
   const say = m.say || (m.ok ? 'হয়ে গেছে।' : 'হয়নি।');
   jcAdd('jc', say); jcAskT = /হ্যাঁ বলো।?\s*$/.test(say) ? Date.now() : 0;
-  if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
   const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
   if (turn) { turn.ai = Math.round(performance.now() - turn.t0); turn.agentMs = m.ms || 0; }
-  const talk = !!cfg.jcTalk; if (typeof hfSpeaking !== 'undefined') { hfSpeaking = true; hfSpeakT = Date.now(); if (sr) srStop(); }
-  if (cfg.jcSpeak || talk) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say, turn); return; }
-  hfSpeaking = false;
+  if (!jcIsOpen()) { toast(say, 3500); return; } // JC was closed meanwhile: show it, don't speak
+  if (cfg.jcSpeak || hfOn) { jcLastSpoken = say; jcSpeak(say.includes('\n') ? say.split('\n')[0] : say, turn); return; }
   if (turn && turn.stt) vLog(turn, null);
 }
 let jcAudio = null;
-function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; micMode(); }, 300); }
+/* the mic is deaf only while sound really plays, not while the reply is still being prepared */
+function jcSpeakStart() { hfSpeaking = true; hfSpeakT = Date.now(); if (sr) srStop(); hfSetDot(); }
+function jcSpeakDone() { jcSpeakEnd = Date.now() + 250; setTimeout(() => { hfSpeaking = false; micMode(); hfSetDot(); }, 250); }
+function jcQuiet() {
+  try { if (jcAudio && jcAudio.pause) jcAudio.pause(); } catch {} jcAudio = null;
+  try { speechSynthesis.cancel(); } catch {} hfSpeaking = false;
+}
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
 const SAY_CACHE = 'jc-say-v3'; // v3: drop recordings that said something else than the text
@@ -921,6 +923,7 @@ function jcSpeak(text, turn) {
     jcAudio = a;
     a.onended = () => { URL.revokeObjectURL(a.src); jcSpeakDone(); };
     a.onerror = () => { jcAudio = null; jcSpeakPhone(text); };
+    jcSpeakStart();
     a.play().catch(() => { jcAudio = null; tagLast('phone voice (play blocked)'); jcSpeakPhone(text); });
     tagLast(info.prov + ' · ' + info.total + ' ms');
     if (turn) vLog(turn, info);
@@ -941,7 +944,7 @@ function vLog(turn, info) {
 function jcSpeakPhone(sp) {
   if (!('speechSynthesis' in window)) { hfSpeaking = false; return; }
   try {
-    speechSynthesis.cancel();
+    speechSynthesis.cancel(); jcSpeakStart();
     const u = new SpeechSynthesisUtterance(sp);
     const isBn = /[\u0980-\u09FF]/.test(sp);
     u.lang = isBn ? 'bn-BD' : (cfg.jcLang === 'en-US' ? 'en-US' : 'en-IN');
@@ -977,21 +980,15 @@ try { speechSynthesis.addEventListener('voiceschanged', jcFillVoices); } catch {
 function jcTalkNext() { /* legacy no-op: hands-free engine handles continuous listening */ }
 function jcRenderLang() { $('#jcLang').textContent = cfg.jcLang === 'en-US' ? 'EN' : 'BN'; }
 function jcIsOpen() { return !$('#sheetJC').hidden; }
-function openJC(auto) {
+/* one button: JC button = open + listen, the wide button (or closing the panel) = off. No wake word, no falling asleep. */
+function openJC() {
   if (jcIsOpen()) return;
-  jcAutoOpened = !!auto;
-  openSheet('JC'); jcRenderLang(); if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false;
-  if (!jcLog.children.length) jcAdd('jc', 'আমি জেসি। মাইক চালু করে "হেই জেসি" বলো, তারপর হাত না লাগিয়েই কথা বলো। "ঠিক আছে" বা "বাস" বললে ঘুমিয়ে যাব।');
-  applyJcChat();
-  if (!auto && !hfOn) handsFree(true, true);
+  openSheet('JC'); jcRenderLang();
+  if (!jcLog.children.length) jcAdd('jc', 'আমি জেসি। যা লাগবে সোজা বলো, নাম ধরে ডাকতে হবে না।');
+  applyJcChat(); handsFree(true);
 }
-let jcAutoOpened = false;
-$('#btnJC').addEventListener('click', () => openJC(false));
+$('#btnJC').addEventListener('click', openJC);
 $('#jcStt') && $('#jcStt').addEventListener('change', (e) => { cfg.sttEngine = e.target.value; saveCfg(); micMode(); });
-$('#jcAuto') && $('#jcAuto').addEventListener('change', (e) => {
-  cfg.jcAuto = e.target.checked; saveCfg();
-  if (cfg.jcAuto) { if (!hfOn) handsFree(true, false); } else handsFree(false);
-});
 $('#jcForm').addEventListener('submit', (e) => { e.preventDefault(); jcSend(jcIn.value); jcIn.value = ''; });
 $('#jcChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) jcSend(b.dataset.q); });
 $('#jcLang').addEventListener('click', () => { cfg.jcLang = cfg.jcLang === 'en-US' ? 'bn-BD' : 'en-US'; saveCfg(); jcRenderLang(); });
@@ -1007,36 +1004,34 @@ $('#jcVoiceTest') && $('#jcVoiceTest').addEventListener('click', async () => {
   } catch (e) { st.textContent = 'fail: ' + e.message + ' (Render-e key ache?)'; }
 });
 
-/* ===== hands-free voice: mic stays on; a name/greeting wakes, "na/pore/thik ache" sleeps ===== */
-let hfSpeakT = 0, hfOn = false, hfAwake = false, hfSpeaking = false, hfIdle = 0;
-// wake: "jc", "hey jc", "hey", "shono", "ekta kaj", or addressing it
-const WAKE = /(^|[^a-z])(hey|hi|hello|ok|okay|jc|jesi|jeshi|jisi|shono|shuno|listen|ekta kaj|kaj koro)([^a-z]|$)|একটা কাজ|কাজ করো|শোনো|শুনো|হেই|জেসি|জিসি|যেসি|জেছি|জয়সি|জে\s?সি/i;
-// sleep: user is done / defers
-const WAKE_ONLY = /^\s*(hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)?\s*(jc|j c|jesi|jeshi|jisi|জেসি|জিসি|যেসি|জেছি|জয়সি|জে সি)?[\s,.!?।]*$/i;
-const LEAD_WAKE = /^\s*(hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)?[\s,.!?।]*(jc|j c|jesi|jeshi|jisi|জেসি|জিসি|যেসি|জেছি|জয়সি|জে সি)?[\s,.!?।]*/i;
-const SLEEP = /^\s*(na|nah|no|thik ache|thik achee|ok thik ache|ar kichu na|ar lagbe na|pore|pore koro|pore korbo|bas|baki pore|ghumao|stop|chup|thanks|thank you|na thak|lagbe na|না|নাহ|ঠিক আছে|আর কিছু না|আর লাগবে না|পরে|বাস|ঘুমাও|থাক|লাগবে না)\s*$/i;
+/* ===== hands-free voice: while JC is on, everything said is for JC ===== */
+let hfSpeakT = 0, hfOn = false, hfSpeaking = false;
+const NAME = '(?:(?:hey|hi|hello|ok|okay|হেই|হে|এই|ওকে)[\\s,]+)?(?:jc|j c|jesi|jeshi|jisi|জেসি|জিসি|যেসি|জেছি|জে সি)(?![\\p{L}\\p{M}\\p{N}])[\\s,.!?।]*';
+const NAME_ONLY = new RegExp('^\\s*' + NAME + '$', 'iu');
+const LEAD_NAME = new RegExp('^\\s*' + NAME, 'iu'); // only the whole name: never cut "Hi" out of "Hindi"
+const CLOSING = /^\s*(ok |ওকে )?(thik ache|ঠিক আছে|ar kichu na|আর কিছু না|ar lagbe na|আর লাগবে না|thanks|thank you|ধন্যবাদ|থ্যাংক ইউ)[\s.,!।]*$/i;
 
-function hfSetDot() { const b = $('#jcMic'); if (b) { b.classList.toggle('on', hfOn); b.classList.toggle('awake', hfAwake); b.classList.toggle('busy', !!vadBusy); } }
-function hfWake(greet) { hfAwake = true; hfIdle = Date.now(); hfSetDot(); openJC(true); micMode(); if (greet) jcLocal(greet); }
-function hfSleep(msg) {
-  hfAwake = false; hfSetDot(); micMode(); if (msg) jcLocal(msg);
-  if (jcAutoOpened) setTimeout(() => { if (!hfAwake && jcIsOpen() && jcAutoOpened) closeJC(); }, 2500);
+function hfSetDot() {
+  const b = $('#jcMic'); if (!b) return;
+  const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size) ? 'busy' : mic || sr ? 'on' : 'wait';
+  if (b.dataset.st === st) return;
+  b.dataset.st = st; b.setAttribute('aria-pressed', String(hfOn));
+  $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'মাইক চালু হচ্ছে…' }[st];
+  $('#jcTog').textContent = hfOn ? 'বন্ধ করো' : 'চালু করো';
 }
-function closeJC() { $('#sheetJC').hidden = true; jcAutoOpened = false; if (!cfg.jcAuto) handsFree(false); }
-function handsFree(on, awake) {
-  cfg.jcTalk = on; saveCfg();
-  if (on) { hfOn = true; hfAwake = !!awake; hfIdle = Date.now(); micMode(); if (awake) jcAdd('jc', 'হ্যাঁ বলো মুজাহিদ, শুনছি।'); }
-  else { hfOn = false; hfAwake = false; srStop(); stopRec(); }
+function handsFree(on) {
+  hfOn = on;
+  if (on) micMode(); else { srStop(); stopRec(); clips.length = 0; jcTurns.clear(); vNext = null; jcQuiet(); }
   hfSetDot();
 }
-/* ===== awake: phone's own Google Bangla recognizer (fast, live text). asleep: cloud recorder listens for "Hey JC" ===== */
+/* ===== awake: phone's own Google Bangla recognizer (fast, live text). default: cloud recorder ===== */
 const SRC = window.SpeechRecognition || window.webkitSpeechRecognition;
 let sr = null, srWant = false, srT0 = 0;
 if (cfg.sttV3 !== 1) { cfg.sttEngine = 'cloud'; cfg.jcSpeak = true; cfg.jcServerVoice = true; cfg.jcVoicePick = ''; cfg.sttV3 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
 function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone'; }
 function micMode() {
   if (!hfOn || document.visibilityState !== 'visible') { srStop(); stopRec(); return; }
-  if (hfAwake && usePhoneSR()) {
+  if (usePhoneSR()) {
     stopRec();
     if (hfSpeaking) srStop(); else srStart();
   } else { srStop(); startRec(); }
@@ -1056,7 +1051,7 @@ function srStart() {
     if (fin) {
       if (inp) inp.value = '';
       const t = fin.trim();
-      if (t && !jcIsEcho(t)) { vNext = { ms: 0, srv: 0, sec: Math.round((performance.now() - srT0) / 100) / 10, model: 'phone' }; onHeard(t, conf); }
+      if (t && !jcIsEcho(t, Date.now() - (performance.now() - srT0))) { vNext = { ms: 0, srv: 0, sec: Math.round((performance.now() - srT0) / 100) / 10, model: 'phone' }; onHeard(t, conf); }
     }
   };
   r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { cfg.sttEngine = 'cloud'; saveCfg(); toast('Phone recognizer blocked, cloud STT use korchi', 2500); } };
@@ -1066,62 +1061,79 @@ function srStart() {
 }
 function srStop() { srWant = false; if (sr) { try { sr.abort(); } catch {} sr = null; } }
 
-/* ===== cloud STT: phone records, relay -> Groq Whisper (bn). Simple energy VAD with 300 ms pre-roll, WAV 16 kHz ===== */
-let mic = null; // { stream, ctx, node, src }
-let vadBusy = false;
+/* ===== cloud STT: phone records, relay -> PC (Gemini), else Whisper. Simple energy VAD with pre-roll, WAV 16 kHz ===== */
+let mic = null, micOpening = false; // { stream, ctx, node, src }
+let vadBusy = false, hfHearing = false;
+const clips = []; // utterances waiting for text: JC keeps listening while the last one is being transcribed
 async function startRec() {
-  if (mic) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('Ei browser-e mic nei. Chrome use koro.', 3000); return handsFree(false); }
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
-  catch { toast('Mic permission dao', 3000); return handsFree(false); }
-  if (!hfOn) { stream.getTracks().forEach((t) => t.stop()); return; }
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const src = ctx.createMediaStreamSource(stream);
-  const node = ctx.createScriptProcessor(2048, 1, 1);
-  const rate = ctx.sampleRate, step = rate / 16000;
-  const pre = []; let preLen = 0; const PRE = Math.round(0.6 * 16000);
-  let rec = null, recLen = 0, loud = 0, quiet = 0, noise = 0.004, speechMs = 0;
-  const blockMs = 2048 / rate * 1000;
-  node.onaudioprocess = (ev) => {
-    const x = ev.inputBuffer.getChannelData(0);
-    // downsample to 16 kHz
-    const n = Math.floor(x.length / step), y = new Float32Array(n);
+  if (mic || micOpening) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('এই ব্রাউজারে মাইক নেই। ক্রোম ব্যবহার করো।', 3000); return handsFree(false); }
+  micOpening = true;
+  const live = () => hfOn && document.visibilityState === 'visible';
+  let stream = null, ctx = null;
+  const drop = () => { try { stream.getTracks().forEach((t) => t.stop()); } catch {} try { ctx.close(); } catch {} };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (!live()) return drop();
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume().catch(() => {});
+    const src = ctx.createMediaStreamSource(stream), hear = listener(ctx.sampleRate);
+    let node;
+    try { // own audio thread: no lost syllables while the PC screen is being drawn
+      await ctx.audioWorklet.addModule('mic.js');
+      node = new AudioWorkletNode(ctx, 'mic'); node.port.onmessage = (e) => hear(e.data);
+    } catch { node = ctx.createScriptProcessor(4096, 1, 1); node.onaudioprocess = (e) => hear(e.inputBuffer.getChannelData(0)); }
+    if (!live()) return drop();
+    src.connect(node); node.connect(ctx.destination);
+    mic = { stream, ctx, node, src };
+    stream.getTracks()[0].onended = () => { stopRec(); setTimeout(micMode, 800); }; // a phone call took the mic
+  } catch { drop(); toast('মাইকের অনুমতি দাও', 3000); handsFree(false); }
+  finally { micOpening = false; hfSetDot(); if (!mic && live()) setTimeout(micMode, 0); }
+}
+/* returns a function that gets raw mic blocks and cuts them into utterances */
+function listener(rate) {
+  const step = rate / 16000, PRE = 0.8 * 16000;
+  const pre = []; let preLen = 0;
+  let rec = null, recLen = 0, loud = 0, quiet = 0, noise = 0.004, floor = 1, speechMs = 0, at = 0;
+  const finish = (sec) => {
+    const clip = rec; rec = null; loud = 0; hfHearing = false;
+    if (sec > 15) noise = Math.max(noise, floor); // steady noise (fan, TV): raise the bar
+    if (speechMs >= 200) sendClip(clip, sec, at);
+  };
+  return (x) => {
+    if (!hfOn) return;
+    const n = Math.floor(x.length / step), y = new Float32Array(n), ms = x.length / rate * 1000;
     let e = 0;
-    for (let i = 0; i < n; i++) { const v = x[Math.floor(i * step)]; y[i] = v; e += v * v; }
+    for (let i = 0; i < n; i++) { // average, not skip: skipping folds hiss into the speech
+      const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step)); let v = 0;
+      for (let k = a; k < b; k++) v += x[k];
+      v /= b - a; y[i] = v; e += v * v;
+    }
     const rms = Math.sqrt(e / Math.max(1, n));
-    if (hfSpeaking && Date.now() - hfSpeakT > 25000) { hfSpeaking = false; setTimeout(micMode, 0); } // a lost 'ended' event must not deafen JC
-    const blocked = hfSpeaking || vadBusy || (Date.now() - jcSpeakEnd < 400);
-    const thr = Math.max(0.012, noise * 3.2);
+    if (hfSpeaking && Date.now() - hfSpeakT > 45000) { hfSpeaking = false; setTimeout(micMode, 0); } // a lost 'ended' event must not deafen JC
+    if (hfSpeaking) { if (rec) finish(recLen / 16000); pre.length = 0; preLen = 0; loud = 0; return; } // never record JC's own voice
+    const thr = Math.max(0.01, noise * 3.2);
     if (!rec) {
-      if (!blocked && rms < thr) noise = noise * 0.97 + rms * 0.03;
+      if (rms < thr) noise = noise * 0.97 + rms * 0.03;
       pre.push(y); preLen += y.length; while (preLen - pre[0].length > PRE) preLen -= pre.shift().length;
-      loud = (!blocked && rms > thr) ? loud + 1 : 0;
-      if (loud >= 2) { rec = pre.slice(); recLen = preLen; quiet = 0; speechMs = 0; }
+      loud = rms > thr ? loud + 1 : 0;
+      if (loud >= 2) { rec = pre.splice(0); recLen = preLen; preLen = 0; quiet = 0; speechMs = 2 * ms; floor = 1; at = Date.now(); hfHearing = true; hfSetDot(); }
       return;
     }
-    rec.push(y); recLen += y.length;
-    if (rms > thr * 0.7) { quiet = 0; speechMs += blockMs; } else quiet += blockMs;
+    rec.push(y); recLen += y.length; floor = Math.min(floor, rms);
+    if (rms > thr * 0.6) { quiet = 0; speechMs += ms; } else quiet += ms;
     const sec = recLen / 16000;
-    if (quiet > 700 || sec > 15) {
-      const clip = rec; rec = null; loud = 0;
-      if (speechMs >= 250) sendClip(clip, sec);
-    }
+    if (quiet > 900 || sec > 15) finish(sec);
   };
-  src.connect(node); node.connect(ctx.destination);
-  if (ctx.state === 'suspended') {
-    const go = () => { try { ctx.resume(); } catch {} document.removeEventListener('pointerdown', go, true); };
-    document.addEventListener('pointerdown', go, true);
-  }
-  mic = { stream, ctx, node, src };
-  hfSetDot();
 }
 function stopRec() {
+  hfHearing = false;
   if (!mic) return;
-  try { mic.node.disconnect(); mic.src.disconnect(); } catch {}
-  try { mic.stream.getTracks().forEach((t) => t.stop()); } catch {}
-  try { mic.ctx.close(); } catch {}
-  mic = null; hfSetDot();
+  const m = mic; mic = null;
+  try { m.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); } catch {}
+  try { m.node.disconnect(); m.src.disconnect(); } catch {}
+  try { m.ctx.close(); } catch {}
+  hfSetDot();
 }
 function toWav(chunks) {
   let len = 0; chunks.forEach((c) => (len += c.length));
@@ -1134,50 +1146,36 @@ function toWav(chunks) {
   for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) { const s = Math.max(-1, Math.min(1, c[i])); v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
   return new Blob([buf], { type: 'audio/wav' });
 }
-async function sendClip(chunks, sec) {
-  if (!hfAwake && sec > 4) return; // asleep: only short clips can be a wake word, don't spend STT on long talk
+async function sendClip(chunks, sec, at) {
+  clips.push({ chunks, sec, at });
+  if (vadBusy) return;
   vadBusy = true; hfSetDot();
+  while (clips.length) await hearClip(clips.shift());
+  vadBusy = false; hfSetDot();
+}
+async function hearClip({ chunks, sec, at }) {
   const t0 = performance.now();
   try {
     const r = await fetch('/stt', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'content-type': 'audio/wav' }, body: toWav(chunks), signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { toast('STT: ' + (j.error || r.status), 3000); return; }
+    if (!hfOn) return; // closed meanwhile
+    if (!r.ok) { toast('কথা বুঝতে সমস্যা হয়েছে, আবার বলো', 3000); return; }
     const t = (j.text || '').trim();
-    if (!t || jcIsEcho(t)) return;
+    if (!t || jcIsEcho(t, at)) return;
     vNext = { ms: Math.round(performance.now() - t0), srv: j.ms || 0, sec: Math.round(sec * 10) / 10, model: j.model || '' };
     onHeard(t);
-  } catch { toast('STT connect hoy nai', 2500); }
-  finally { vadBusy = false; hfSetDot(); }
+  } catch { if (hfOn) toast('ইন্টারনেট সমস্যা, আবার বলো', 2500); }
 }
 function onHeard(t, conf) {
-  if (!hfAwake) {
-    if (WAKE.test(t)) {
-      const rest = WAKE_ONLY.test(t) ? '' : t.replace(LEAD_WAKE, '').trim();
-      if (rest.length >= 3 && !SLEEP.test(rest) && !WAKE_ONLY.test(rest)) { hfWake(''); jcSend(rest); }
-      else { vNext = null; hfWake('হ্যাঁ বলো মুজাহিদ।'); }
-    } else { vNext = null; if (t.length < 40) toast('শুনেছি: ' + t, 1500); }
-    return;
-  }
-  if (jcAnswers(t)) { hfIdle = Date.now(); jcSend(t); return; } // yes/no to JC's question: "না" cancels, it does not mean "go to sleep"
-  if (SLEEP.test(t)) { vNext = null; hfSleep('ঠিক আছে, আমি ঘুমাচ্ছি। দরকার হলে "হেই জেসি" বলো।'); return; }
-  if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('হ্যাঁ বলো মুজাহিদ, শুনছি।'); return; } // only my name: never send it to the AI
-  // awake but not for me: low-confidence or long talk without my name is background speech (TV, people nearby)
-  const addressed = WAKE.test(t);
-  if (!addressed && ((conf > 0 && conf < 0.55) || jcWords(t).length > 24)) { vNext = null; toast('Ignore: ' + t.slice(0, 40), 1200); return; }
-  hfIdle = Date.now();
-  const q = t.replace(LEAD_WAKE, '').trim() || t;
-  jcSend(q);
+  if (!hfOn) return;
+  if (jcAnswers(t)) { jcSend(t); return; } // yes/no to JC's question
+  if (CLOSING.test(t)) { vNext = null; toast('ঠিক আছে', 1200); return; } // nothing to do; only the button turns JC off
+  if (NAME_ONLY.test(t)) { vNext = null; jcLocal('হ্যাঁ বলো মুজাহিদ, শুনছি।'); return; } // only my name: never send it to the AI
+  if (conf > 0 && conf < 0.4) { vNext = null; toast('বুঝিনি, আবার বলো', 1500); return; }
+  jcSend(t.replace(LEAD_NAME, '').trim() || t);
 }
-// auto-sleep after 45s of silence while awake
-setInterval(() => {
-  if (hfOn && hfAwake && !hfSpeaking && !vadBusy && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
-    hfSleep(jcAutoOpened ? '' : 'অনেকক্ষণ চুপ, আমি ঘুমিয়ে গেলাম। "হেই জেসি" বললে আবার জাগব।');
-}, 2000);
-$('#jcMic').addEventListener('click', () => {
-  if (hfOn && !hfAwake) { hfWake('হ্যাঁ বলো মুজাহিদ।'); return; }
-  if (hfOn && cfg.jcAuto !== false) { hfSleep(''); return; } // auto mode: tap = sleep, keep listening for "Hey JC"
-  handsFree(!hfOn, true);
-});
+setInterval(() => { if (mic && mic.ctx.state === 'suspended') mic.ctx.resume().catch(() => {}); if (jcIsOpen()) hfSetDot(); }, 400);
+$('#jcMic').addEventListener('click', () => { buzz(12); if (hfOn) closeSheets(); else handsFree(true); });
 $('#jcHideChat') && $('#jcHideChat').addEventListener('click', () => {
   cfg.jcHideChat = !cfg.jcHideChat; saveCfg(); applyJcChat();
 });
@@ -1190,7 +1188,7 @@ function applyJcChat() {
 /* ================= sheets ================= */
 function openSheet(id) { $('#sheet' + id).hidden = false; }
 function closeSheets() {
-  hfAwake = false; jcAutoOpened = false; if (cfg.jcAuto === false) { hfOn = false; } micMode(); hfSetDot();
+  if (jcIsOpen()) handsFree(false); // closing JC = JC off, the mic too
   try { speechSynthesis.cancel(); } catch {} $$('.sheet').forEach((s) => { s.hidden = true; }); disarm(); }
 $$('.sheet [data-close]').forEach((el) => el.addEventListener('click', closeSheets));
 $('#btnPower').addEventListener('click', () => openSheet('Power'));
