@@ -302,7 +302,7 @@ async function askOff(ws, msg) {
   ws.talk = (ws.talk || []).slice(-8);
   const sys = "You are JC, Mojahid's smart, warm personal assistant and friend (Dhaka, WordPress/Elementor developer). His PC is OFF now, so you cannot do anything on it: " +
     'if he asks for a PC job, say the PC is off and he can say "পিসি অন করো". Everything else (talk, advice, ideas, writing, coding, maths) you answer yourself, helpfully and specifically. ' +
-    'You have no internet: for weather, news or prices say you cannot check now. Never invent facts. Reply in natural spoken Bangladeshi Bangla in Bangla script, calling him তুমি, ' +
+    'You have no internet: for weather, news or prices say you cannot check now. Never invent facts. Reply in friendly standard Bangla (শুদ্ধ চলিত, no dialect) in Bangla script, calling him তুমি, ' +
     '1 to 4 short sentences, one paragraph, no markdown. Dhaka time now: ' + new Date().toLocaleString('en-GB', { timeZone: 'Asia/Dhaka' });
   try {
     const m = await voice.llm([{ role: 'system', content: sys }, ...ws.talk, { role: 'user', content: q }], null);
