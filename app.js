@@ -106,7 +106,7 @@ function onMsg(m) {
       state.helpers = m.helpers || []; state.info = m.info;
       if (!state.agent) clearScreen();
       autoMac(); renderStatus(); renderAdapters(); sendView();
-      if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'PC chalu hoyeche.'); }
+      if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'পিসি চালু হয়েছে।'); }
       break;
     }
     case 'cur': moveCur(m.x, m.y); break;
@@ -115,7 +115,7 @@ function onMsg(m) {
     case 'clip': onClip(m.text); break;
     case 'wake_sent':
       toast(m.helpers ? `Wake sent via ${m.helpers} helper${m.helpers > 1 ? 's' : ''}…` : 'No helper online. Open Termux on the helper phone.', 3500);
-      if (!m.helpers && typeof jcAdd === 'function') jcAdd('jc', 'Helper phone online nei, tai PC chalu korte parlam na. Helper phone (Termux) lagbe.');
+      if (!m.helpers && typeof jcAdd === 'function') jcAdd('jc', 'হেল্পার ফোন অনলাইনে নেই, তাই পিসি চালু করতে পারলাম না।');
       break;
     case 'wake_ack':
       if (!m.ok) toast(`${m.name}: ${m.error || 'wake failed'}`, 3500);
@@ -189,7 +189,7 @@ function sendViewSoon() { if (svT) return; svT = setTimeout(() => { svT = 0; sen
 
 function clearScreen() {
   try { frame && frame.close && frame.close(); } catch {}
-  frame = null; reg = null; cur = null; disp = null; latest = null; loupeImg = null; detailImg = null; dirty = true;
+  frame = null; reg = null; cur = null; pcCur = null; disp = null; latest = null; loupeImg = null; detailImg = null; dirty = true;
   updateEmpty();
 }
 function updateEmpty() {
@@ -283,22 +283,39 @@ function sizeCanvas() {
   dirty = true;
 }
 /* The PC sends cursor positions in steps; the phone glides between them.
-   Zoomed in, the picture follows the cursor so it never leaves the visible part. */
-let follow = false, followHold = 0, lastT = 0;
-const FOLLOW_EDGE = 0.3;                     // cursor roams the middle 40%, then the picture moves
-function moveCur(x, y) {
-  if (cur && cur.x === x && cur.y === y) return;
-  const first = !cur;
-  cur = { x, y };
-  if (!first && vz > 1.01 && performance.now() > followHold) follow = true;
-}
+   Zoomed in, the picture stays where the user put it and the cursor comes to it: pinching or panning carries the
+   cursor along, and the trackpad moves it inside the visible part only. */
+let pcCur = null, steerT = 0, lastT = 0;
+function moveCur(x, y) { pcCur = { x, y }; }
 function fit() {
   const W = cv.width, H = cv.height, s = Math.min(W / frame.width, H / frame.height);
   const dw = frame.width * s, dh = frame.height * s;
   return { W, H, dw, dh, ox: (W - dw) / 2, oy: (H - dh) / 2 };
 }
 const curPx = (f, p) => [f.ox + ((p.x - reg.rx) / reg.rw) * f.dw, f.oy + ((p.y - reg.ry) / reg.rh) * f.dh];
+const steers = () => vz > 1.01 && !!frame && !!reg && !!cur;
+const viewPt = (f, p) => { const [x, y] = curPx(f, p); return [vpx + x * vz, vpy + y * vz]; };
+/* put the PC cursor under the canvas point X,Y (kept a little inside the visible picture) */
+function steerTo(X, Y, now) {
+  const f = fit(), m = 0.02;
+  clampPan(f.W, f.H, f.dw, f.dh, f.ox, f.oy);
+  X = Math.min(f.W * (1 - m), Math.max(f.W * m, X)); Y = Math.min(f.H * (1 - m), Math.max(f.H * m, Y));
+  const x = Math.round(reg.rx + (((X - vpx) / vz - f.ox) / f.dw) * reg.rw), y = Math.round(reg.ry + (((Y - vpy) / vz - f.oy) / f.dh) * reg.rh);
+  const nx = Math.min(reg.sw - 1, Math.max(0, x)), ny = Math.min(reg.sh - 1, Math.max(0, y));
+  steerT = performance.now(); dirty = true;
+  if (!cur || nx !== cur.x || ny !== cur.y) { cur = { x: nx, y: ny }; tx({ t: 'abs', x: (nx + 0.5) / (reg.sw - 1), y: (ny + 0.5) / (reg.sh - 1) }); }
+  if (now) disp = { x: cur.x, y: cur.y }; // moves with the picture, no lag
+}
+/* trackpad while zoomed: dx,dy in PC pixels, a bit finer than at 1x */
+let restX = 0, restY = 0;
+function steerBy(dx, dy) {
+  const f = fit(), k = 1 / Math.sqrt(vz);
+  restX += dx * k; restY += dy * k;
+  const ix = Math.trunc(restX), iy = Math.trunc(restY); restX -= ix; restY -= iy;
+  if (ix || iy) steerTo(...viewPt(f, { x: cur.x + ix, y: cur.y + iy }));
+}
 function glide(dt) {
+  if (pcCur && performance.now() - steerT > 500 && (!cur || cur.x !== pcCur.x || cur.y !== pcCur.y)) cur = pcCur; // the PC's own mouse, or JC, moved it
   if (!cur) return;
   if (!disp) { disp = { x: cur.x, y: cur.y }; dirty = true; }
   else if (disp.x !== cur.x || disp.y !== cur.y) {
@@ -306,18 +323,6 @@ function glide(dt) {
     disp = Math.hypot(dx, dy) < 0.4 ? { x: cur.x, y: cur.y } : { x: disp.x + dx * k, y: disp.y + dy * k };
     dirty = true;
   }
-  if (!follow) return;
-  if (vz <= 1.01 || !frame || !reg) { follow = false; return; }
-  const f = fit(), [px, py] = curPx(f, disp), k = 1 - Math.exp(-dt / 70);
-  const need = (v, size) => (v < size * FOLLOW_EDGE ? size * FOLLOW_EDGE - v : v > size * (1 - FOLLOW_EDGE) ? size * (1 - FOLLOW_EDGE) - v : 0);
-  const ox = vpx, oy = vpy;
-  vpx += need(vpx + px * vz, f.W) * k; vpy += need(vpy + py * vz, f.H) * k;
-  // a very fast swipe: catch up at once instead of letting the cursor slip out of view
-  const keep = (v, size) => (v < size * 0.04 ? size * 0.04 - v : v > size * 0.96 ? size * 0.96 - v : 0);
-  vpx += keep(vpx + px * vz, f.W); vpy += keep(vpy + py * vz, f.H);
-  clampPan(f.W, f.H, f.dw, f.dh, f.ox, f.oy);
-  if (Math.hypot(vpx - ox, vpy - oy) > 0.3) dirty = true;
-  else if (disp.x === cur.x && disp.y === cur.y) follow = false;
 }
 function drawCursor(c, px, py, u) {
   const s = 0.8 * u;
@@ -416,12 +421,12 @@ window.addEventListener('resize', sizeCanvas);
   }
   const tp = new Map();
   let start = null, t0 = 0, moved = false;
-  let pinch0 = 0, vz0 = 1, mid0 = null, lastAbs = 0;
+  let pinch0 = 0, vz0 = 1, mid0 = null, lastAbs = 0, hold = null;
   const handZoom = () => cfg.handZoom !== false;
   box.addEventListener('touchstart', (e) => {
     if (!cfg.live || !state.agent || !frame) return;
     for (const t of e.changedTouches) tp.set(t.identifier, { x: t.clientX, y: t.clientY });
-    follow = false; followHold = Infinity; // the finger is in charge of the view
+    if (tp.size === 1) hold = cur && vz > 1.01 ? viewPt(fit(), cur) : null; // panning keeps the cursor at this spot of the phone screen
     if (tp.size === 1) { const t = e.touches[0]; start = { x: t.clientX, y: t.clientY, px: t.clientX, py: t.clientY }; moved = false; t0 = performance.now(); }
     else if (tp.size === 2 && handZoom()) {
       const [a, b] = [...e.touches];
@@ -445,6 +450,8 @@ window.addEventListener('resize', sizeCanvas);
       vpx = mx - ((mx - vpx) / vz) * nz + (mid.x - mid0.x) * u;
       vpy = my - ((my - vpy) / vz) * nz + (mid.y - mid0.y) * u;
       vz = nz; mid0 = mid; dirty = true;
+      hold = [(mid.x - r.left) * u, (mid.y - r.top) * u];
+      if (cur) steerTo(hold[0], hold[1], true); // the cursor comes to the place being zoomed
       return;
     }
     const t = e.touches[0];
@@ -454,6 +461,7 @@ window.addEventListener('resize', sizeCanvas);
     if (vz > 1.01) {
       // zoomed: one finger pans the picture
       vpx += (t.clientX - start.px) * u; vpy += (t.clientY - start.py) * u; dirty = true;
+      if (hold && cur) steerTo(hold[0], hold[1], true);
       start.px = t.clientX; start.py = t.clientY;
     } else {
       // not zoomed: one finger drags the cursor
@@ -463,7 +471,6 @@ window.addEventListener('resize', sizeCanvas);
   }, { passive: false });
   function up(e) {
     for (const t of e.changedTouches) tp.delete(t.identifier);
-    if (!tp.size) followHold = performance.now() + 900; // a tap must not shift the picture under the next tap
     if (tp.size) {
       const t = e.touches[0];
       if (t && start) { start.px = t.clientX; start.py = t.clientY; start.x = t.clientX; start.y = t.clientY; }
@@ -506,7 +513,6 @@ $('#hZoom').addEventListener('click', () => {
     vpx = cxp - ((cxp - vpx) / vz) * nz;
     vpy = cyp - ((cyp - vpy) / vz) * nz;
   }
-  follow = false;
   vz = nz; if (vz <= 1.01) { vz = 1; vpx = vpy = 0; }
   dirty = true; renderView(); buzz(10);
 });
@@ -541,7 +547,7 @@ let accX = 0, accY = 0, scX = 0, scY = 0, raf = 0;
 function flush() {
   raf = 0;
   const x = Math.trunc(accX), y = Math.trunc(accY);
-  if (x || y) { tx({ t: 'm', x, y }); accX -= x; accY -= y; }
+  if (x || y) { if (steers()) steerBy(x, y); else tx({ t: 'm', x, y }); accX -= x; accY -= y; }
   const sx = Math.trunc(scX), sy = Math.trunc(scY);
   if (sx || sy) { tx({ t: 'sc', x: sx, y: sy }); scX -= sx; scY -= sy; }
 }
@@ -825,8 +831,12 @@ const jcMine = new Set();
 let jcLastSpoken = '', jcSpeakEnd = 0;
 const jcWords = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
 /* the mic can hear the phone's own speaker: drop a transcript that is (mostly) JC's last reply */
+const YES_NO = /^\s*(হ্যাঁ|হ্যা|জি|জ্বি|জী|হ্যাঁ করো|হ্যাঁ দাও|yes|ha|haa|না|নাহ|থাক|no|na)[\s.,!।]*$/i;
+let jcAskT = 0; // JC just asked "… হ্যাঁ বলো"
+const jcAnswers = (t) => Date.now() - jcAskT < 60000 && YES_NO.test(t);
 function jcIsEcho(t) {
   if (Date.now() - jcSpeakEnd < 900) return true;
+  if (jcAnswers(t)) return false; // "হ্যাঁ" is also in JC's own question, but this is the answer
   const a = jcWords(t), b = new Set(jcWords(jcLastSpoken));
   if (!a.length || !b.size || Date.now() - jcSpeakEnd > 20000) return false;
   return a.filter((w) => b.has(w)).length / a.length >= 0.5;
@@ -865,7 +875,7 @@ function jcReply(m) {
   if (m.id && !jcMine.has(m.id)) return; // another phone/tab asked: don't log or speak it here
   if (String(m.id || '').startsWith('ai')) { const o = $('#aiOut'); if (o) o.textContent = m.say || ''; toast(m.say || '', 4000); return; }
   const say = m.say || (m.ok ? 'হয়ে গেছে।' : 'হয়নি।');
-  jcAdd('jc', say);
+  jcAdd('jc', say); jcAskT = /হ্যাঁ বলো।?\s*$/.test(say) ? Date.now() : 0;
   if (typeof hfAwake !== 'undefined' && hfOn && hfAwake) hfIdle = Date.now();
   const turn = jcTurns.get(m.id); jcTurns.delete(m.id);
   if (turn) { turn.ai = Math.round(performance.now() - turn.t0); turn.agentMs = m.ms || 0; }
@@ -878,8 +888,8 @@ let jcAudio = null;
 function jcSpeakDone() { jcSpeakEnd = Date.now(); hfIdle = Date.now(); setTimeout(() => { hfSpeaking = false; micMode(); }, 300); }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
-const SAY_CACHE = 'jc-say-v2'; // v2: Bangladeshi voice, drop the old recordings
-try { caches.delete('jc-say-v1'); } catch {}
+const SAY_CACHE = 'jc-say-v3'; // v3: drop recordings that said something else than the text
+try { caches.delete('jc-say-v1'); caches.delete('jc-say-v2'); } catch {}
 async function sayAudio(text, force) {
   const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
   const url = '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
@@ -971,7 +981,7 @@ function openJC(auto) {
   if (jcIsOpen()) return;
   jcAutoOpened = !!auto;
   openSheet('JC'); jcRenderLang(); if ($('#jcAuto')) $('#jcAuto').checked = cfg.jcAuto !== false;
-  if (!jcLog.children.length) jcAdd('jc', 'Ami JC. Mic chalu kore "Hey JC" bolo, tarpor hands-free kotha bolo. "thik ache" / "bas" bolle ghumiye jabo.');
+  if (!jcLog.children.length) jcAdd('jc', 'আমি জেসি। মাইক চালু করে "হেই জেসি" বলো, তারপর হাত না লাগিয়েই কথা বলো। "ঠিক আছে" বা "বাস" বললে ঘুমিয়ে যাব।');
   applyJcChat();
   if (!auto && !hfOn) handsFree(true, true);
 }
@@ -988,7 +998,7 @@ $('#jcLang').addEventListener('click', () => { cfg.jcLang = cfg.jcLang === 'en-U
 $('#jcServerVoice') && $('#jcServerVoice').addEventListener('change', (e) => { cfg.jcServerVoice = e.target.checked; saveCfg(); });
 $('#jcVoicePick') && $('#jcVoicePick').addEventListener('change', (e) => { cfg.jcVoicePick = e.target.value; saveCfg(); });
 $('#jcVoiceTest') && $('#jcVoiceTest').addEventListener('click', async () => {
-  const st = $('#jcVStat'), line = 'Assalamu alaikum Mojahid bhai, ami JC. Aj 3 ta kaj pending ache, kon ta age korbo?';
+  const st = $('#jcVStat'), line = 'আসসালামু আলাইকুম মুজাহিদ ভাই, আমি জেসি। আজ ৩টা কাজ বাকি আছে, কোনটা আগে করব?';
   st.textContent = 'testing…';
   try {
     const i = await sayAudio(line, cfg.jcVoicePick || '');
@@ -1148,6 +1158,7 @@ function onHeard(t, conf) {
     } else { vNext = null; if (t.length < 40) toast('শুনেছি: ' + t, 1500); }
     return;
   }
+  if (jcAnswers(t)) { hfIdle = Date.now(); jcSend(t); return; } // yes/no to JC's question: "না" cancels, it does not mean "go to sleep"
   if (SLEEP.test(t)) { vNext = null; hfSleep('ঠিক আছে, আমি ঘুমাচ্ছি। দরকার হলে "হেই জেসি" বলো।'); return; }
   if (WAKE_ONLY.test(t)) { vNext = null; hfIdle = Date.now(); jcLocal('হ্যাঁ বলো মুজাহিদ, শুনছি।'); return; } // only my name: never send it to the AI
   // awake but not for me: low-confidence or long talk without my name is background speech (TV, people nearby)
@@ -1159,7 +1170,7 @@ function onHeard(t, conf) {
 }
 // auto-sleep after 45s of silence while awake
 setInterval(() => {
-  if (hfOn && hfAwake && !hfSpeaking && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
+  if (hfOn && hfAwake && !hfSpeaking && !vadBusy && Date.now() - hfIdle > (jcAutoOpened ? 12000 : 20000))
     hfSleep(jcAutoOpened ? '' : 'অনেকক্ষণ চুপ, আমি ঘুমিয়ে গেলাম। "হেই জেসি" বললে আবার জাগব।');
 }, 2000);
 $('#jcMic').addEventListener('click', () => {

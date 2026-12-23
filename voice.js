@@ -35,7 +35,9 @@ function request(method, url, body, headers, timeout) {
 
 /* ---------------- STT ---------------- */
 // Whisper "hears" these on silence/noise: drop them when the clip had no real speech
-const HALLU = /^(ধন্যবাদ|thank you\.?|thanks for watching!?|সাবস্ক্রাইব.*|subscribe.*|you|\.+|…|হ্যাঁ\.?|আচ্ছা\.?)$/i;
+const HALLU = /^(ধন্যবাদ|thank you\.?|thanks for watching!?|সাবস্ক্রাইব.*|subscribe.*|you|\.+|…)$/i;
+// a lone "yes" can confirm something on the PC: from Whisper take it only when the clip clearly had speech
+const LONE_YES = /^(হ্যাঁ|হ্যা|আচ্ছা|জি|yes)[.।!]?$/i;
 
 function multipart(fields, file) {
   const b = '----jc' + crypto.randomBytes(8).toString('hex');
@@ -114,6 +116,7 @@ async function sttWhisper(buf, mime) {
       const speech = segs.filter((s) => !(s.no_speech_prob > 0.6 && s.avg_logprob < -0.7));
       let text = (segs.length ? speech.map((s) => s.text).join(' ') : j.text || '').replace(/\s+/g, ' ').trim();
       if (HALLU.test(text)) text = '';
+      if (LONE_YES.test(text) && !(speech.length && speech.every((s) => s.no_speech_prob < 0.2 && s.avg_logprob > -0.5))) text = '';
       return { text: text.slice(0, 300), model, ms: Date.now() - t0 };
     } catch (e) {
       lastErr = e;
@@ -130,11 +133,24 @@ const cache = new Map();
 function cget(k) { const v = cache.get(k); if (v !== undefined) { cache.delete(k); cache.set(k, v); } return v; }
 function cset(k, v) { cache.set(k, v); if (cache.size > 600) cache.delete(cache.keys().next().value); }
 
-const SYS = 'You turn a voice assistant reply into what it should SAY aloud in Bangladeshi Bangla.\n' +
-  'Rules: output ONLY Bangla script (no Latin letters at all). Write English or tech words in Bangla script ' +
-  '(Chrome=ক্রোম, Elementor=এলিমেন্টর, PC=পিসি, file=ফাইল). Numbers in Bangla digits. Short natural spoken sentences, ' +
-  'max 2 sentences, same meaning, friendly. Drop URLs, paths, symbols, emojis, markdown and list numbers. ' +
-  'If the reply is a list, say only the gist. Output the sentence only, nothing else.';
+const SYS = 'Rewrite the text between <t> tags in Bangla script, word for word. It is Bangla written in English letters (Banglish), or English.\n' +
+  'Never answer it, never add, drop or change anything: a question stays the same question. Banglish: only change the letters ' +
+  '("Kon-ta click korbo? Naam bolo." = "কোনটা ক্লিক করব? নাম বলো।", "khullam" = "খুললাম"). English: translate to simple spoken Bangladeshi Bangla, using তুমি. ' +
+  'English names in Bangla script. No Latin letters. Output only the sentence.';
+
+/* English words JC uses inside Bangla sentences, spelled the way they are said */
+const EN = {};
+('jc:জেসি|pc:পিসি|ai:এআই|chrome:ক্রোম|google:গুগল|youtube:ইউটিউব|facebook:ফেসবুক|whatsapp:হোয়াটসঅ্যাপ|messenger:মেসেঞ্জার|gmail:জিমেইল|instagram:ইনস্টাগ্রাম|linkedin:লিংকডইন|' +
+ 'elementor:এলিমেন্টর|wordpress:ওয়ার্ডপ্রেস|woocommerce:উকমার্স|github:গিটহাব|claude:ক্লড|chatgpt:চ্যাটজিপিটি|gemini:জেমিনি|groq:গ্রক|render:রেন্ডার|canva:ক্যানভা|figma:ফিগমা|notepad:নোটপ্যাড|' +
+ 'calculator:ক্যালকুলেটর|explorer:এক্সপ্লোরার|windows:উইন্ডোজ|word:ওয়ার্ড|excel:এক্সেল|vs:ভিএস|code:কোড|mojahid:মুজাহিদ|digitalhark:ডিজিটালহার্ক|oloom:উলুম|kawsar:কাওসার|' +
+ 'header:হেডার|footer:ফুটার|banner:ব্যানার|button:বাটন|menu:মেনু|page:পেজ|pages:পেজ|post:পোস্ট|plugin:প্লাগইন|plugins:প্লাগইন|theme:থিম|widget:উইজেট|section:সেকশন|container:কন্টেইনার|dashboard:ড্যাশবোর্ড|admin:অ্যাডমিন|' +
+ 'website:ওয়েবসাইট|site:সাইট|link:লিংক|url:ইউআরএল|login:লগইন|update:আপডেট|publish:পাবলিশ|save:সেভ|edit:এডিট|delete:ডিলিট|copy:কপি|paste:পেস্ট|click:ক্লিক|open:ওপেন|close:ক্লোজ|search:সার্চ|scroll:স্ক্রল|' +
+ 'tab:ট্যাব|window:উইন্ডো|screen:স্ক্রিন|screenshot:স্ক্রিনশট|desktop:ডেস্কটপ|download:ডাউনলোড|downloads:ডাউনলোডস|documents:ডকুমেন্টস|pictures:পিকচার্স|file:ফাইল|files:ফাইল|folder:ফোল্ডার|bookmark:বুকমার্ক|' +
+ 'app:অ্যাপ|settings:সেটিংস|volume:ভলিউম|mute:মিউট|shutdown:শাটডাউন|restart:রিস্টার্ট|cancel:ক্যান্সেল|internet:ইন্টারনেট|server:সার্ভার|error:এরর|cache:ক্যাশ|email:ইমেইল|mail:মেইল|client:ক্লায়েন্ট|project:প্রজেক্ট|' +
+ 'design:ডিজাইন|color:কালার|font:ফন্ট|image:ইমেজ|video:ভিডিও|css:সিএসএস|html:এইচটিএমএল|javascript:জাভাস্ক্রিপ্ট|landing:ল্যান্ডিং|invoice:ইনভয়েস|preview:প্রিভিউ|mobile:মোবাইল|responsive:রেসপন্সিভ|python:পাইথন')
+  .split('|').forEach((x) => { const i = x.indexOf(':'); EN[x.slice(0, i)] = x.slice(i + 1); });
+const LET = 'এ বি সি ডি ই এফ জি এইচ আই জে কে এল এম এন ও পি কিউ আর এস টি ইউ ভি ডাবলিউ এক্স ওয়াই জেড'.split(' ');
+const enWords = (s) => s.replace(/[A-Za-z]+/g, (w) => EN[w.toLowerCase()] || (/^[A-Z]{2,4}$/.test(w) ? [...w].map((c) => LET[c.charCodeAt(0) - 65]).join('') : w));
 
 function cleanForTts(s) {
   return String(s || '')
@@ -146,31 +162,35 @@ function cleanForTts(s) {
 }
 
 async function toSpeak(text) {
-  const raw = cleanForTts(String(text || '').split('\n')[0]).slice(0, 400);
+  let raw = cleanForTts(String(text || '').split('\n')[0]).replace(/[<>]/g, ' ');
+  if (raw.length > 460) { const cut = raw.slice(0, 460), e = Math.max(cut.lastIndexOf('।'), cut.lastIndexOf('?'), cut.lastIndexOf('!')); raw = e > 150 ? cut.slice(0, e + 1) : cut; } // never stop in the middle of a sentence
   if (!raw) return { speak: '', ms: 0, via: 'empty' };
   const latin = (raw.match(/[A-Za-z]/g) || []).length;
   const bangla = (raw.match(/[\u0980-\u09FF]/g) || []).length;
-  if (latin === 0 || bangla > latin) return { speak: bnDigits(raw), ms: 0, via: 'as-is' }; // already Bangla (a few English names are fine)
+  const said = bnDigits(enWords(raw));
+  if (latin === 0 || bangla * 2 >= latin || !/[A-Za-z]/.test(said)) return { speak: said, ms: 0, via: 'as-is' }; // Bangla with English names: never reworded
   const hit = cget(raw);
   if (hit) return { speak: hit, ms: 0, via: 'cache' };
   const key = groqKey();
-  if (!key) return { speak: raw, ms: 0, via: 'no-key' };
+  if (!key) return { speak: said, ms: 0, via: 'no-key' };
   const t0 = Date.now();
   for (const model of (env('BN_MODELS') || 'openai/gpt-oss-20b,llama-3.3-70b-versatile').split(',')) {
     try {
-      const body = Buffer.from(JSON.stringify({ model, temperature: 0.2, max_tokens: 160,
+      const body = Buffer.from(JSON.stringify({ model, temperature: 0, max_tokens: 400,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-        messages: [{ role: 'system', content: SYS }, { role: 'user', content: raw }] }));
+        messages: [{ role: 'system', content: SYS }, { role: 'user', content: '<t>' + raw + '</t>' }] }));
       const out = await request('POST', 'https://api.groq.com/openai/v1/chat/completions', body,
         { Authorization: 'Bearer ' + key, 'content-type': 'application/json' }, 3000);
       let s = (JSON.parse(out.toString('utf8')).choices[0].message.content || '').trim();
-      s = bnDigits(cleanForTts(s.replace(/^["'“]|["'”]$/g, ''))).slice(0, 400);
+      s = bnDigits(cleanForTts(s.replace(/<\/?t>/g, '').replace(/^["'“]|["'”]$/g, ''))).slice(0, 400);
       // reject output that is still mostly Latin
       const l2 = (s.match(/[A-Za-z]/g) || []).length;
-      if (s && l2 <= s.length * 0.15) { cset(raw, s); return { speak: s, ms: Date.now() - t0, via: model }; }
+      // a question must stay a question and the length must stay close: otherwise the model answered instead of rewriting
+      const same = s.includes('?') === raw.includes('?') && s.length < raw.length * 1.8 + 12;
+      if (s && same && l2 <= s.length * 0.15) { cset(raw, s); return { speak: s, ms: Date.now() - t0, via: model }; }
     } catch (e) { noteErr('bangla:' + model, e); }
   }
-  return { speak: raw, ms: Date.now() - t0, via: 'fallback-raw' };
+  return { speak: said, ms: Date.now() - t0, via: 'fallback-raw' };
 }
 
 /* LLM for the PC agent (Groq, key stays on Render). Returns the assistant message (may hold tool_calls). */
