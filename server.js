@@ -358,6 +358,10 @@ function route(ws, msg, raw) {
     }
     if (msg.t === 'jcr') {
       const out = { t: 'jcr', id: str(msg.id, 40), ok: !!msg.ok, say: str(msg.say, 600), ms: Number(msg.ms) || 0 };
+      if (voice && tts && phones.size && !out.id.startsWith('ai')) { // start the voice now, the phone asks for it a moment later
+        const line = out.say.split('\n')[0].slice(0, 480);
+        if (line) voice.toSpeak(line).then((sp) => tts.say(sp.speak || line, '')).catch(() => {});
+      }
       return phones.forEach((p) => sendJSON(p, out));
     }
     if (msg.t === 'cur') {

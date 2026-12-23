@@ -823,8 +823,24 @@ function jcSend(q) {
   jcTurns.set(id, { t0: performance.now(), stt: vNext });
   vNext = null;
   tx({ t: state.agent ? 'jc' : 'ask', q, id }); // PC off: the relay's AI answers
+  setTimeout(() => { if (jcTurns.has(id) && hfOn && !hfSpeaking && !hfHearing) { jcLastSpoken = JC_WAIT; jcSpeak(JC_WAIT); } }, 3000); // a long job: say so instead of silence
 }
+const JC_WAIT = 'একটু দাঁড়াও, দেখছি।';
 const jcTurns = new Map();
+/* the usual short replies are fetched once in quiet moments, so they play instantly */
+const JC_USUAL = [JC_WAIT, 'ভলিউম বাড়িয়ে দিলাম।', 'ভলিউম কমিয়ে দিলাম।', 'মিউট বদলে দিলাম।', 'ঠিক আছে, করে দিলাম।', 'পরেরটা চালালাম।', 'নতুন ট্যাব খুলেছি।', 'ট্যাব বন্ধ করেছি।',
+  'ট্যাবটা বন্ধ করেছি।', '২টা ট্যাব বন্ধ করেছি।', 'স্ক্রল করেছি।', 'Chrome খুলেছি।', 'Youtube খুলেছি।', 'Facebook খুলেছি।', 'হ্যাঁ বলো মুজাহিদ, শুনছি।', 'ঠিক আছে, বাদ দিলাম।', 'উইন্ডো বন্ধ করেছি।'];
+let jcWarmed = false;
+async function jcWarm() {
+  if (jcWarmed || cfg.jcServerVoice === false) return;
+  jcWarmed = true;
+  for (const t of JC_USUAL) {
+    await new Promise((r) => setTimeout(r, 1200));
+    while (hfOn && (jcTurns.size || hfSpeaking || vadBusy || hfHearing)) await new Promise((r) => setTimeout(r, 1000));
+    if (!hfOn) { jcWarmed = false; return; }
+    try { await sayAudio(t); } catch {}
+  }
+}
 let vNext = null; // STT timing of the utterance that is about to be sent
 const jcMine = new Set();
 let jcLastSpoken = '', jcSpeakEnd = 0;
@@ -890,9 +906,10 @@ function jcQuiet() {
 }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
-const SAY_CACHE = 'jc-say-v3'; // v3: drop recordings that said something else than the text
-try { caches.delete('jc-say-v1'); caches.delete('jc-say-v2'); } catch {}
+const SAY_CACHE = 'jc-say-v4'; // v4: one voice only, the older recordings had several
+try { for (const c of ['jc-say-v1', 'jc-say-v2', 'jc-say-v3']) caches.delete(c); } catch {}
 async function sayAudio(text, force) {
+  text = text.normalize('NFC'); // ড় / য় can be written two ways: same line, same stored voice
   const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
   const url = '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
   const t0 = performance.now();
@@ -922,13 +939,14 @@ function jcSpeak(text, turn) {
     const a = new Audio(URL.createObjectURL(info.blob));
     jcAudio = a;
     a.onended = () => { URL.revokeObjectURL(a.src); jcSpeakDone(); };
-    a.onerror = () => { jcAudio = null; jcSpeakPhone(text); };
+    a.onerror = () => { jcAudio = null; jcSpeakDone(); };
     jcSpeakStart();
-    a.play().catch(() => { jcAudio = null; tagLast('phone voice (play blocked)'); jcSpeakPhone(text); });
+    a.play().catch(() => { if (jcAudio === a) { jcAudio = null; tagLast('voice blocked by the browser'); jcSpeakDone(); } });
     tagLast(info.prov + ' · ' + info.total + ' ms');
     if (turn) vLog(turn, info);
-  }).catch((e) => { const st = $('#jcVStat'); if (st) st.textContent = 'Server voice fail: ' + e.message + ' (phone voice)'; tagLast('phone voice · ' + e.message);
-    if (jcAudio === my) { jcAudio = null; jcSpeakPhone(text); } if (turn && turn.stt) vLog(turn, null); });
+  }).catch((e) => { const st = $('#jcVStat'); if (st) st.textContent = 'Voice fail: ' + e.message; tagLast('text only · ' + e.message);
+    if (jcAudio === my) jcAudio = null; // stay silent: never answer in a different voice
+    if (turn && turn.stt) vLog(turn, null); });
 }
 /* one log line per voice turn, written by the PC agent into agent.log */
 function tagLast(txt) { const el = jcLog.lastElementChild; if (el && el.classList.contains('jc')) { let t = el.querySelector('.vt'); if (!t) { t = document.createElement('small'); t.className = 'vt'; el.appendChild(t); } t.textContent = txt; } }
@@ -984,7 +1002,7 @@ function jcIsOpen() { return !$('#sheetJC').hidden; }
 function openJC() {
   if (jcIsOpen()) return;
   openSheet('JC'); jcRenderLang();
-  if (!jcLog.children.length) jcAdd('jc', 'আমি জেসি। যা লাগবে সোজা বলো, নাম ধরে ডাকতে হবে না।');
+  if (!jcLog.children.length) jcAdd('jc', 'আমি জেসি। কী করতে হবে মুজাহিদ, বলো।');
   applyJcChat(); handsFree(true);
 }
 $('#btnJC').addEventListener('click', openJC);
@@ -1021,7 +1039,7 @@ function hfSetDot() {
 }
 function handsFree(on) {
   hfOn = on;
-  if (on) micMode(); else { srStop(); stopRec(); clips.length = 0; jcTurns.clear(); vNext = null; jcQuiet(); }
+  if (on) { micMode(); jcWarm(); } else { srStop(); stopRec(); clips.length = 0; jcTurns.clear(); vNext = null; jcQuiet(); }
   hfSetDot();
 }
 /* ===== awake: phone's own Google Bangla recognizer (fast, live text). default: cloud recorder ===== */
@@ -1123,7 +1141,7 @@ function listener(rate) {
     rec.push(y); recLen += y.length; floor = Math.min(floor, rms);
     if (rms > thr * 0.6) { quiet = 0; speechMs += ms; } else quiet += ms;
     const sec = recLen / 16000;
-    if (quiet > 900 || sec > 15) finish(sec);
+    if (quiet > 750 || sec > 15) finish(sec);
   };
 }
 function stopRec() {

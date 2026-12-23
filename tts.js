@@ -153,24 +153,51 @@ function postT(url, body, headers, timeout) {
 
 /* ---- /say chain: order from TTS_ORDER (default gemini,sarvam,google,edge); a provider that fails rests 10 min ---- */
 // edge = Microsoft bn-BD (Bangladeshi accent, no key); the others speak Indian Bangla
-const DEF_ORDER = 'edge,gemini,sarvam,google';
+const DEF_ORDER = 'edge';
 const rest = new Map();
 const tErrs = [];
 const PROV = {
   gemini: (t) => geminiTTS(t),
   sarvam: (t) => sarvamTTS(t),
   google: async (t) => ({ buf: await googleTTS(t, DEFAULT_VOICE), type: 'audio/mpeg' }),
-  edge: async (t) => ({ buf: await edge.synthesize(t, { voice: 'bn-BD-PradeepNeural', rate: '-8%' }), type: 'audio/mpeg' }),
+  edge: async (t) => ({ buf: await edge.synthesize(t, { voice: 'bn-BD-PradeepNeural', rate: '-8%', timeout: 7000 }), type: 'audio/mpeg' }),
   'edge-en': async (t) => ({ buf: await edge.synthesize(t, { voice: 'en-US-AndrewNeural', rate: '-4%' }), type: 'audio/mpeg' }),
 };
 const hasKey = { gemini: () => !!geminiKey(), sarvam: () => !!sarvamKey(), google: () => !!googleKey(), edge: () => !!edge, 'edge-en': () => !!edge };
 const sayCache = new Map();
-async function say(text, force) {
+/* JC has ONE voice everywhere: Microsoft bn-BD Pradeep (Bangladeshi male). It is sometimes cut off, so the same voice is
+   asked again (overlapping tries, first complete one wins) instead of changing to another speaker. */
+const note = (name, e) => { tErrs.push(new Date().toISOString().slice(11, 19) + ' ' + name + ': ' + String((e && e.message) || 'err').slice(0, 140)); if (tErrs.length > 8) tErrs.shift(); };
+const TRIES = [0, 900, 2000, 3500, 5000];
+function steady(text) {
+  return new Promise((resolve, reject) => {
+    let left = TRIES.length, done = false; const t0 = Date.now(), timers = [];
+    const stop = (f, v) => { if (!done) { done = true; timers.forEach(clearTimeout); f(v); } };
+    TRIES.forEach((d) => timers.push(setTimeout(() => {
+      PROV.edge(text).then((r) => { if (!r.buf || !r.buf.length) throw new Error('empty audio'); stop(resolve, { ...r, ms: Date.now() - t0 }); })
+        .catch((e) => { note('edge', e); if (!--left) stop(reject, e); });
+    }, d)));
+  });
+}
+const flying = new Map(); // the relay starts a reply's voice before the phone asks for it; both get the same audio
+function say(text, force) {
   text = String(text || '').trim().slice(0, 500);
+  const k = (force || '') + '|' + text;
+  if (!flying.has(k)) flying.set(k, sayNow(text, force).finally(() => flying.delete(k)));
+  return flying.get(k);
+}
+async function sayNow(text, force) {
   if (!text) throw new Error('empty');
-  const order = force && PROV[force] ? [force] : (env('TTS_ORDER') || DEF_ORDER).split(',').map((x) => x.trim()).filter((x) => PROV[x]);
-  if (!force && !order.includes('edge')) order.push('edge');
+  const order = PROV[force] ? [force] : ['edge-en']; // another voice only when it is asked for by name (voice test, English)
   const errs = [];
+  if (!force || force === 'edge') {
+    const hit = sayCache.get('edge|' + text);
+    if (hit) return { ...hit, provider: 'edge', ms: 0, cached: true };
+    if (!hasKey.edge()) throw new Error('edge voice missing');
+    const { ms, ...r } = await steady(text);
+    sayCache.set('edge|' + text, r); if (sayCache.size > 300) sayCache.delete(sayCache.keys().next().value);
+    return { ...r, provider: 'edge', ms };
+  }
   for (const name of order) {
     if (!hasKey[name]()) { errs.push(name + ':no key'); continue; }
     if (!force && (rest.get(name) || 0) > Date.now()) { errs.push(name + ':resting'); continue; }
@@ -195,7 +222,7 @@ async function say(text, force) {
 module.exports = {
   getAudio, say, DEFAULT_VOICE,
   status: () => ({ month: meter.month, googleChars: meter.google, googleCap: GOOGLE_FREE_CAP,
-    order: env('TTS_ORDER') || DEF_ORDER, errors: tErrs.slice(),
+    order: DEF_ORDER, errors: tErrs.slice(),
     resting: [...rest].filter(([, t]) => t > Date.now()).map(([n]) => n),
     keys: { gemini: !!geminiKey(), google: !!googleKey(), sarvam: !!sarvamKey(), deepgram: !!deepgramKey() } }),
 };
