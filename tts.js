@@ -168,7 +168,7 @@ const sayCache = new Map();
 /* JC has ONE voice everywhere: Microsoft bn-BD Pradeep (Bangladeshi male). It is sometimes cut off, so the same voice is
    asked again (overlapping tries, first complete one wins) instead of changing to another speaker. */
 const note = (name, e) => { tErrs.push(new Date().toISOString().slice(11, 19) + ' ' + name + ': ' + String((e && e.message) || 'err').slice(0, 140)); if (tErrs.length > 8) tErrs.shift(); };
-const TRIES = [0, 900, 2000, 3500, 5000];
+const TRIES = [0, 0, 0, 1500, 3000]; // three at once: Microsoft cuts off about 4 of 10, the quickest one plays
 function steady(text) {
   return new Promise((resolve, reject) => {
     let left = TRIES.length, done = false; const t0 = Date.now(), timers = [];
@@ -220,7 +220,7 @@ async function sayNow(text, force) {
 }
 
 module.exports = {
-  getAudio, say, DEFAULT_VOICE,
+  getAudio, say, DEFAULT_VOICE, warm: () => { try { if (edge && edge.warm) edge.warm(3); } catch {} },
   status: () => ({ month: meter.month, googleChars: meter.google, googleCap: GOOGLE_FREE_CAP,
     order: DEF_ORDER, errors: tErrs.slice(),
     resting: [...rest].filter(([, t]) => t > Date.now()).map(([n]) => n),

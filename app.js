@@ -73,7 +73,7 @@ function connect() {
   };
   ws.onclose = (ev) => {
     if (mine !== ws) return;
-    authed = false;
+    authed = false; lvReset();
     clearInterval(pingTimer);
     clearScreen();
     renderStatus();
@@ -104,6 +104,7 @@ function onMsg(m) {
       state.agent = m.agent; state.agentName = m.agentName || '';
       state.helpers = m.helpers || []; state.info = m.info;
       if (!state.agent) clearScreen();
+      lvSync();
       autoMac(); renderStatus(); renderAdapters(); sendView();
       if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'পিসি চালু হয়েছে।'); }
       break;
@@ -111,6 +112,7 @@ function onMsg(m) {
     case 'cur': moveCur(m.x, m.y); break;
     case 'toast': toast(m.text); break;
     case 'jcr': jcReply(m); break;
+    case 'lv': lvMsg(m.m || {}); break;
     case 'clip': onClip(m.text); break;
     case 'wake_sent':
       toast(m.helpers ? `Wake sent via ${m.helpers} helper${m.helpers > 1 ? 's' : ''}…` : 'No helper online. Open Termux on the helper phone.', 3500);
@@ -818,6 +820,7 @@ function jcSend(q) {
   }
   const local = state.agent ? '' : jcOffline(q);
   if (local) return jcLocal(local);
+  if (lv.mode === 'live') { if (hfSpeaking) lv.skip = lv.n; lvStopSound(); lv.jc = null; lv.typed = true; return tx({ t: 'lv', k: 'text', s: q }); }
   const id = String(Date.now());
   jcMine.add(id);
   jcTurns.set(id, { t0: performance.now(), stt: vNext });
@@ -828,14 +831,14 @@ function jcSend(q) {
 const JC_WAIT = 'একটু দাঁড়াও, দেখছি।';
 const jcTurns = new Map();
 /* the usual short replies are fetched once in quiet moments, so they play instantly */
-const JC_USUAL = [JC_WAIT, 'ভলিউম বাড়িয়ে দিলাম।', 'ভলিউম কমিয়ে দিলাম।', 'মিউট বদলে দিলাম।', 'ঠিক আছে, করে দিলাম।', 'পরেরটা চালালাম।', 'নতুন ট্যাব খুলেছি।', 'ট্যাব বন্ধ করেছি।',
-  'ট্যাবটা বন্ধ করেছি।', '২টা ট্যাব বন্ধ করেছি।', 'স্ক্রল করেছি।', 'Chrome খুলেছি।', 'Youtube খুলেছি।', 'Facebook খুলেছি।', 'হ্যাঁ বলো মুজাহিদ, শুনছি।', 'ঠিক আছে, বাদ দিলাম।', 'উইন্ডো বন্ধ করেছি।'];
+const JC_USUAL = [JC_WAIT, 'হ্যাঁ বলো মুজাহিদ, শুনছি।', 'ঠিক আছে, বাদ দিলাম।', 'ঠিক আছে, করে দিলাম।', 'ভলিউম বাড়িয়ে দিলাম।', 'ভলিউম কমিয়ে দিলাম।', 'মিউট বদলে দিলাম।', 'YouTube খুলেছি।', 'Chrome খুলেছি।', 'Facebook খুলেছি।', 'WhatsApp খুলেছি।', 'Gmail খুলেছি।', 'Google খুলেছি।', 'Claude অ্যাপ খুলেছি।', 'ইউটিউবে খুঁজে দিয়েছি।', 'গুগলে খুঁজে দিয়েছি।', 'নতুন ট্যাব খুলেছি।', 'ট্যাব বন্ধ করেছি।', 'ট্যাবটা বন্ধ করেছি।', '২টা ট্যাব বন্ধ করেছি।', '৩টা ট্যাব বন্ধ করেছি।', '২টা ট্যাব আছে। সবগুলো বন্ধ করব, নাকি একটা? নম্বর বলো।', '৩টা ট্যাব আছে। সবগুলো বন্ধ করব, নাকি একটা? নম্বর বলো।', 'শেষ বন্ধ করা ট্যাবটা আবার খুলেছি।', 'পরের ট্যাবে গেলাম।', 'আগের ট্যাবে গেলাম।', 'উইন্ডো বন্ধ করেছি।', 'মিনিমাইজ করেছি।', 'ডেস্কটপ দেখাচ্ছি।', 'স্ক্রল করেছি।', 'পরেরটা চালালাম।', 'আগেরটা চালালাম।', 'রিফ্রেশ করেছি।', 'পেছনে গেলাম।', 'স্ক্রিনশট নিয়েছি, পিকচার্স ফোল্ডারে আছে।', 'লিখে দিয়েছি।', 'হয়ে গেছে।', 'Downloads ফোল্ডার খুলেছি।', 'Documents ফোল্ডার খুলেছি।', 'VS Code খুলেছি।', 'Visual Studio Code খুলেছি।', 'Google Chrome খুলেছি।', 'পিসি লক করেছি।', 'পিসি বন্ধ করে দেব? হ্যাঁ বলো।', 'বুঝতে পারিনি, আরেকবার বলো।', 'এআই এখন উত্তর দিচ্ছে না, একটু পরে আবার বলো।'];
 let jcWarmed = false;
 async function jcWarm() {
   if (jcWarmed || cfg.jcServerVoice === false) return;
   jcWarmed = true;
   for (const t of JC_USUAL) {
-    await new Promise((r) => setTimeout(r, 1200));
+    try { if (await (await caches.open(SAY_CACHE)).match(sayUrl(t))) continue; } catch {}
+    await new Promise((r) => setTimeout(r, 700));
     while (hfOn && (jcTurns.size || hfSpeaking || vadBusy || hfHearing)) await new Promise((r) => setTimeout(r, 1000));
     if (!hfOn) { jcWarmed = false; return; }
     try { await sayAudio(t); } catch {}
@@ -903,15 +906,20 @@ function jcSpeakDone() { jcSpeakEnd = Date.now() + 250; setTimeout(() => { hfSpe
 function jcQuiet() {
   try { if (jcAudio && jcAudio.pause) jcAudio.pause(); } catch {} jcAudio = null;
   try { speechSynthesis.cancel(); } catch {} hfSpeaking = false;
+  lvStopSound();
 }
 /* server voice: relay turns the reply into Bangla script and speaks it (Gemini/Sarvam/Google/Edge). Phone voice = fallback.
    Every line is cached on the phone, so common lines play instantly next time. */
 const SAY_CACHE = 'jc-say-v4'; // v4: one voice only, the older recordings had several
 try { for (const c of ['jc-say-v1', 'jc-say-v2', 'jc-say-v3']) caches.delete(c); } catch {}
+function sayUrl(text, force) {
+  text = text.normalize('NFC');
+  const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
+  return '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
+}
 async function sayAudio(text, force) {
   text = text.normalize('NFC'); // ড় / য় can be written two ways: same line, same stored voice
-  const en = cfg.jcLang === 'en-US' && !/[\u0980-\u09FF]/.test(text);
-  const url = '/say?text=' + encodeURIComponent(text) + (en ? '&lang=en' : '') + ((force || cfg.jcVoicePick) ? '&p=' + encodeURIComponent(force || cfg.jcVoicePick) : '');
+  const url = sayUrl(text, force);
   const t0 = performance.now();
   let c = null;
   try { c = await caches.open(SAY_CACHE); const hit = await c.match(url); if (hit) return { blob: await hit.blob(), ms: 0, prov: 'cache', bn: 0, total: Math.round(performance.now() - t0) }; } catch {}
@@ -928,17 +936,34 @@ async function sayAudio(text, force) {
   } catch {}
   return info;
 }
+/* first sentence + the rest: a short sentence is ready about 2 s sooner, the rest is made while it is being said */
+function firstPart(t) {
+  const re = /[।?!]\s+/g; let m;
+  while ((m = re.exec(t))) if (m.index >= 14 && t.length - re.lastIndex >= 6) return [t.slice(0, m.index + 1), t.slice(re.lastIndex)];
+  return [t];
+}
 function jcSpeak(text, turn) {
   text = (text || '').slice(0, 480);
   if (cfg.jcServerVoice === false) { if (turn && turn.stt) vLog(turn, null); return jcSpeakPhone(text); }
   try { if (jcAudio) { jcAudio.pause(); jcAudio = null; } } catch {}
   try { speechSynthesis.cancel(); } catch {}
   const my = {}; jcAudio = my;
-  sayAudio(text).then((info) => {
+  const [head, rest] = firstPart(text.normalize('NFC'));
+  // asked for a little later so the first sentence gets the line to itself
+  const more = rest ? new Promise((r) => setTimeout(r, 700)).then(() => sayAudio(rest)).catch(() => null) : null;
+  sayAudio(head).then((info) => {
     if (jcAudio !== my) return;
     const a = new Audio(URL.createObjectURL(info.blob));
     jcAudio = a;
-    a.onended = () => { URL.revokeObjectURL(a.src); jcSpeakDone(); };
+    a.onended = async () => {
+      URL.revokeObjectURL(a.src);
+      const next = more && await more;
+      if (jcAudio !== a) return; // stopped, or a newer answer took over
+      if (!next) return jcSpeakDone();
+      a.onended = () => { URL.revokeObjectURL(a.src); jcSpeakDone(); };
+      a.src = URL.createObjectURL(next.blob); // same player: the phone already allowed it to make sound
+      a.play().catch(() => { if (jcAudio === a) { jcAudio = null; jcSpeakDone(); } });
+    };
     a.onerror = () => { jcAudio = null; jcSpeakDone(); };
     jcSpeakStart();
     a.play().catch(() => { if (jcAudio === a) { jcAudio = null; tagLast('voice blocked by the browser'); jcSpeakDone(); } });
@@ -1031,7 +1056,7 @@ const CLOSING = /^\s*(ok |ওকে )?(thik ache|ঠিক আছে|ar kichu na
 
 function hfSetDot() {
   const b = $('#jcMic'); if (!b) return;
-  const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size) ? 'busy' : mic || sr ? 'on' : 'wait';
+  const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size || lv.busy > Date.now()) ? 'busy' : mic || sr ? 'on' : 'wait';
   if (b.dataset.st === st) return;
   b.dataset.st = st; b.setAttribute('aria-pressed', String(hfOn));
   $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'মাইক চালু হচ্ছে…' }[st];
@@ -1039,7 +1064,7 @@ function hfSetDot() {
 }
 function handsFree(on) {
   hfOn = on;
-  if (on) { micMode(); jcWarm(); } else { srStop(); stopRec(); clips.length = 0; jcTurns.clear(); vNext = null; jcQuiet(); }
+  if (on) { lv.badTill = 0; micMode(); if (!state.agent) jcWarm(); } else { lvOff(); srStop(); stopRec(); clips.length = 0; jcTurns.clear(); vNext = null; jcQuiet(); }
   hfSetDot();
 }
 /* ===== awake: phone's own Google Bangla recognizer (fast, live text). default: cloud recorder ===== */
@@ -1048,8 +1073,9 @@ let sr = null, srWant = false, srT0 = 0;
 if (cfg.sttV3 !== 1) { cfg.sttEngine = 'cloud'; cfg.jcSpeak = true; cfg.jcServerVoice = true; cfg.jcVoicePick = ''; cfg.sttV3 = 1; saveCfg(); } // cloud STT = no Android recognizer beep
 function usePhoneSR() { return !!SRC && cfg.sttEngine === 'phone'; }
 function micMode() {
-  if (!hfOn || document.visibilityState !== 'visible') { srStop(); stopRec(); return; }
-  if (usePhoneSR()) {
+  if (!hfOn || document.visibilityState !== 'visible') { lvOff(); srStop(); stopRec(); return; }
+  lvSync();
+  if (usePhoneSR() && !lv.mode) {
     stopRec();
     if (hfSpeaking) srStop(); else srStart();
   } else { srStop(); startRec(); }
@@ -1095,7 +1121,7 @@ async function startRec() {
     if (!live()) return drop();
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     ctx.resume().catch(() => {});
-    const src = ctx.createMediaStreamSource(stream), hear = listener(ctx.sampleRate);
+    const src = ctx.createMediaStreamSource(stream), clip = listener(ctx.sampleRate), talk = lvListener(ctx.sampleRate), hear = (x) => (lv.mode ? talk(x) : clip(x));
     let node;
     try { // own audio thread: no lost syllables while the PC screen is being drawn
       await ctx.audioWorklet.addModule('mic.js');
@@ -1142,6 +1168,114 @@ function listener(rate) {
     if (rms > thr * 0.6) { quiet = 0; speechMs += ms; } else quiet += ms;
     const sec = recLen / 16000;
     if (quiet > 750 || sec > 15) finish(sec);
+  };
+}
+/* ===== live JC: the PC's JC (Gemini Live) through this phone. He can break in at any moment. Falls back to the way above ===== */
+const lv = { mode: '', g: 0, n: 0, skip: -1, hold: [], held: 0, src: new Set(), env: [], at: 0, ctx: null, ended: true, leave: false, busy: 0, me: null, jc: null, typed: false, t: 0, badTill: 0, open: false, quiet: 0, deaf: 0, last: {} };
+function lvSync() { // on when JC is on, the PC is there and the page is visible
+  const want = hfOn && authed && state.agent && cfg.jcLive !== false && document.visibilityState === 'visible' && Date.now() > lv.badTill;
+  if (!want) { if (lv.mode && !(authed && state.agent)) lvReset(); return; }
+  if (lv.mode) return;
+  if (!lv.ctx) { try { lv.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } }
+  lv.ctx.resume().catch(() => {});
+  Object.assign(lv, { mode: 'wait', g: lv.g + 1, n: 0, skip: -1, hold: [], held: 0, ended: true, leave: false, busy: 0, me: null, jc: null, typed: false });
+  srStop(); tx({ t: 'lv', k: 'on', g: lv.g });
+  const g = lv.g; setTimeout(() => { if (lv.g === g && lv.mode === 'wait') lvFail(); }, 15000);
+}
+function lvFail() { lv.badTill = Date.now() + 60000; tx({ t: 'lv', k: 'off' }); lvReset(); micMode(); }
+function lvReset() { const was = lv.mode; lvStopSound(); lv.mode = ''; lv.g++; lv.busy = 0; if (was) hfHearing = false; }
+function lvOff() { if (lv.mode) { tx({ t: 'lv', k: 'off' }); lvReset(); } }
+function lvLine(kind, key, text) { // one growing line per turn
+  if (!text) return;
+  const old = lv.last[key];
+  if (!lv[key] && old && old.isConnected && old.textContent && text.startsWith(old.textContent)) { old.textContent = text; return; } // the tail of a turn that was stopped
+  if (!lv[key] || !lv[key].isConnected) { jcAdd(kind, text); lv[key] = lv.last[key] = jcLog.lastElementChild; } else if (lv[key].textContent !== text) { lv[key].textContent = text; jcLog.scrollTop = jcLog.scrollHeight; }
+}
+function lvMsg(m) {
+  if (m.t === 'sleep' && m.g === 0) { lvReset(); if (jcIsOpen()) closeSheets(); return; } // another phone took over
+  if (!lv.mode || m.g !== lv.g) return;
+  if (m.t === 'mode') {
+    if (m.m !== 'live') return lvFail();
+    lv.mode = 'live'; hfSetDot();
+  } else if (m.t === 'aud') {
+    if (!(m.n > lv.skip)) return;
+    lv.n = m.n; lv.ended = false; lv.busy = 0;
+    if (lv.hold.length || (!hfSpeaking && lv.open && lv.quiet < 320)) lv.hold.push(m.b); else lvPlay(m.b);
+  } else if (m.t === 'heard') { if (!lv.typed) lvLine('me', 'me', m.s); }
+  else if (m.t === 'reply') { lvLine('jc', 'jc', m.s); jcLastSpoken = m.s; }
+  else if (m.t === 'done') { lv.ended = true; lv.me = lv.jc = null; lv.typed = false; }
+  else if (m.t === 'stop') { lv.skip = Math.max(lv.skip, m.n || 0); lv.jc = null; lvStopSound(); }
+  else if (m.t === 'sleep') { lv.leave = true; lv.t = Date.now(); }
+}
+function lvPlay(b64) {
+  const c = lv.ctx; if (!c) return;
+  if (c.state !== 'running') c.resume().catch(() => {});
+  const s = atob(b64), n = s.length >> 1; if (!n) return;
+  const buf = c.createBuffer(1, n, 24000), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) { const v = s.charCodeAt(i * 2) | (s.charCodeAt(i * 2 + 1) << 8); d[i] = (v > 32767 ? v - 65536 : v) / 32768; }
+  const now = c.currentTime;
+  if (lv.at < now + 0.02) lv.at = now + 0.18; // a little in hand: the mobile network is not even
+  for (let o = 0; o < n; o += 960) { let e = 0; const k = Math.min(960, n - o); for (let i = 0; i < k; i++) e += d[o + i] * d[o + i]; lv.env.push([lv.at + o / 24000, Math.sqrt(e / k)]); }
+  while (lv.env.length && lv.env[0][0] < now - 1) lv.env.shift();
+  const a = c.createBufferSource(); a.buffer = buf; a.connect(c.destination); a.onended = () => lv.src.delete(a); a.start(lv.at); lv.src.add(a);
+  lv.at += n / 24000; hfSpeakT = Date.now();
+  if (!hfSpeaking) { hfSpeaking = true; hfSetDot(); }
+}
+function lvStopSound() {
+  for (const a of lv.src) { a.onended = null; try { a.stop(); } catch {} }
+  lv.src.clear(); lv.env = []; lv.at = 0; lv.hold = []; lv.held = 0;
+  if (lv.mode) { hfSpeaking = false; lv.ended = true; }
+}
+function lvLevel() { const t = lv.ctx.currentTime; let m = 0; for (const [a, v] of lv.env) if (a > t - 0.6 && a < t + 0.1 && v > m) m = v; return m; }
+setInterval(() => {
+  if (!lv.mode) return;
+  if (hfSpeaking && !lv.src.size && (lv.ended || Date.now() - hfSpeakT > 8000)) { hfSpeaking = false; lv.deaf = Date.now() + 250; lv.t = Date.now(); hfSetDot(); }
+  if (lv.leave && !hfSpeaking && !lv.hold.length && Date.now() - lv.t > 1500) closeSheets(); // he said goodbye
+}, 80);
+/* passes his voice on only while he speaks. While JC talks: is that he, or the loudspeaker? (the phone's own echo filter does most, the rest is learned) */
+function lvListener(rate) {
+  const step = rate / 16000; let pre = [], noise = 0.004, loud = 0, len = 0, floor = 1, hits = 0; const ratios = [];
+  const send = (blocks, v) => {
+    let n = 0; for (const y of blocks) n += y.length;
+    const u = new Uint8Array(n * 2); let o = 0;
+    for (const y of blocks) for (let i = 0; i < y.length; i++) { const s = Math.max(-1, Math.min(1, y[i])) * 32767 | 0; u[o++] = s & 255; u[o++] = (s >> 8) & 255; }
+    let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+    tx({ t: 'lv', k: 'aud', b: btoa(s), v });
+  };
+  const close = (busy) => { lv.open = false; loud = 0; pre = []; hfHearing = false; tx({ t: 'lv', k: 'end' }); if (busy) lv.busy = Date.now() + 6000; hfSetDot(); };
+  const start = () => { lv.open = true; lv.quiet = 0; len = 0; floor = 1; send(pre, true); pre = []; hfHearing = true; hfSetDot(); };
+  lv.open = false; lv.quiet = 0;
+  return (x) => {
+    if (!hfOn) return;
+    const n = Math.floor(x.length / step), y = new Float32Array(n), ms = x.length / rate * 1000; let e = 0;
+    for (let i = 0; i < n; i++) { const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step)); let v = 0; for (let k = a; k < b; k++) v += x[k]; v /= b - a; y[i] = v; e += v * v; }
+    const rms = Math.sqrt(e / Math.max(1, n)), thr = Math.max(0.01, noise * 3.2);
+    if (hfSpeaking) {
+      if (lv.open) close(false);
+      pre.push(y); if (pre.length > 12) pre.shift();
+      const l = lvLevel(), r = l > 0.01 ? rms / l : 0, echo = ratios.length ? [...ratios].sort((a, b) => a - b)[Math.floor(ratios.length * 0.9)] : 0;
+      if (ratios.length >= 14 && rms > Math.max(0.02, noise * 4, echo * l * 2.2 + 0.008)) {
+        if (++hits >= 6) { hits = 0; lv.skip = lv.n; lvStopSound(); lv.me = lv.jc = null; lv.typed = false; start(); tx({ t: 'lv', k: 'log', s: 'he spoke while JC was talking: JC stops' }); }
+      } else { hits = Math.max(0, hits - 1); if (r) { ratios.push(Math.min(r, 3)); if (ratios.length > 60) ratios.shift(); } }
+      return;
+    }
+    hits = 0;
+    if (Date.now() < lv.deaf) { pre = []; return; }
+    if (!lv.open) {
+      if (rms < thr) noise = noise * 0.97 + rms * 0.03;
+      pre.push(y); if (pre.length > 19) pre.shift();
+      loud = rms > thr ? loud + 1 : 0;
+      if (loud >= 3) start();
+      return;
+    }
+    const v = rms > thr * 0.6; lv.quiet = v ? 0 : lv.quiet + ms; send([y], v);
+    len += ms; floor = Math.min(floor, rms); if (len > 15000) { if (floor > thr * 0.6) noise = Math.max(noise, floor); len = 0; floor = 1; }
+    if (lv.hold.length) { // JC began to answer while he was still talking: he goes first
+      if (lv.quiet < 50) lv.held++;
+      if (lv.held >= 9) { lv.hold = []; lv.held = 0; lv.skip = lv.n; lv.jc = null; }
+      else if (lv.quiet >= 320) { const h = lv.hold; lv.hold = []; lv.held = 0; close(false); h.forEach(lvPlay); return; }
+    }
+    if (lv.quiet > 1400) close(true);
   };
 }
 function stopRec() {

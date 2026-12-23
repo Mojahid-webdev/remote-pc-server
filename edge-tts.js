@@ -26,8 +26,12 @@ function ssml(text, voice, rate, pitch) {
     `<prosody pitch='${pitch}' rate='${rate}' volume='+0%'>${esc}</prosody></voice></speak>`;
 }
 
-function synthesize(text, { voice = 'bn-BD-PradeepNeural', rate = '+0%', pitch = '+0%', timeout = 15000 } = {}) {
-  return new Promise((resolve, reject) => {
+/* Opening a connection costs about 0.6 s, so connections are opened while the user is still being heard (warm) and used again
+ * for the next sentence. An unused one is closed after 40 s. */
+const pool = [];
+function connect() {
+  const c = { at: Date.now(), ws: null, ready: null };
+  c.ready = new Promise((resolve, reject) => {
     const url = WIN_EP + '&ConnectionId=' + connId() + '&Sec-MS-GEC=' + gec.secMsGec() + '&Sec-MS-GEC-Version=' + gec.VERSION;
     const ws = new WebSocket(url, {
       headers: {
@@ -38,18 +42,43 @@ function synthesize(text, { voice = 'bn-BD-PradeepNeural', rate = '+0%', pitch =
         Cookie: 'muid=' + crypto.randomBytes(16).toString('hex').toUpperCase() + ';',
       },
     });
-    const chunks = [];
-    let done = false;
-    const fail = (e) => { if (!done) { done = true; try { ws.close(); } catch {} reject(e); } };
-    const timer = setTimeout(() => fail(new Error('tts timeout')), timeout);
-
+    c.ws = ws;
+    ws.on('error', reject);
+    ws.on('close', () => { reject(new Error('tts closed early')); drop(c); });
     ws.on('open', () => {
       const ts = new Date().toString();
       ws.send(`X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n` +
         JSON.stringify({ context: { synthesis: { audio: { metadataoptions: { sentenceBoundaryEnabled: false, wordBoundaryEnabled: false }, outputFormat: 'audio-24khz-48kbitrate-mono-mp3' } } } }));
-      ws.send(`X-RequestId:${connId()}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}\r\nPath:ssml\r\n\r\n` + ssml(text, voice, rate, pitch));
+      resolve();
     });
-    ws.on('message', (data, isBinary) => {
+  });
+  c.ready.catch(() => drop(c));
+  return c;
+}
+function drop(c) { const i = pool.indexOf(c); if (i >= 0) pool.splice(i, 1); }
+function park(c) {
+  c.at = Date.now(); pool.push(c);
+  const t = setTimeout(() => { if (Date.now() - c.at >= 39000 && pool.includes(c)) { drop(c); try { c.ws.close(); } catch {} } }, 40000);
+  if (t.unref) t.unref();
+}
+function warm(n = 2) { while (pool.length < n) park(connect()); }
+
+function synthesize(text, { voice = 'bn-BD-PradeepNeural', rate = '+0%', pitch = '+0%', timeout = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const c = pool.shift() || connect(), ws = c.ws;
+    c.at = Date.now();
+    const chunks = [];
+    let done = false;
+    const finish = (e) => {
+      if (done) return; done = true; clearTimeout(timer);
+      ws.off('message', onMsg); ws.off('close', onClose);
+      if (e) { try { ws.terminate(); } catch {} return reject(e); }
+      if (ws.readyState === 1 && pool.length < 3) park(c); else { try { ws.close(); } catch {} }
+      resolve(Buffer.concat(chunks));
+    };
+    const timer = setTimeout(() => finish(new Error('tts timeout')), timeout);
+    const onClose = () => finish(new Error('tts closed early'));
+    const onMsg = (data, isBinary) => {
       if (isBinary) {
         // binary frame: 2-byte big-endian header length, then header, then audio
         const hlen = data.readUInt16BE(0);
@@ -57,11 +86,11 @@ function synthesize(text, { voice = 'bn-BD-PradeepNeural', rate = '+0%', pitch =
         if (header.includes('Path:audio')) chunks.push(data.slice(2 + hlen));
       } else {
         const s = data.toString();
-        if (s.includes('Path:turn.end')) { done = true; clearTimeout(timer); try { ws.close(); } catch {} resolve(Buffer.concat(chunks)); }
+        if (s.includes('Path:turn.end')) finish();
       }
-    });
-    ws.on('error', (e) => { clearTimeout(timer); fail(e); });
-    ws.on('close', () => { clearTimeout(timer); if (!done) fail(new Error('tts closed early')); });
+    };
+    ws.on('message', onMsg); ws.on('close', onClose);
+    c.ready.then(() => { if (!done) ws.send(`X-RequestId:${connId()}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${new Date().toString()}\r\nPath:ssml\r\n\r\n` + ssml(text, voice, rate, pitch)); }, finish);
   });
 }
-module.exports = { synthesize };
+module.exports = { synthesize, warm };

@@ -123,6 +123,12 @@ function sttViaAgent(buf, mime) {
 
 /* ---------- voice: /stt (POST audio) and /say (GET text -> Bangla speech). Token in the Authorization header only ---------- */
 const vRate = { n: 0, t: 0 };
+/* first sentence + the rest: a short sentence is ready about 2 s sooner, the rest is made while it is being said */
+function firstPart(t) {
+  const re = /[।?!]\s+/g; let m;
+  while ((m = re.exec(t))) if (m.index >= 14 && t.length - re.lastIndex >= 6) return [t.slice(0, m.index + 1), t.slice(re.lastIndex)];
+  return [t];
+}
 function voiceRoute(p, req, res) {
   const noStore = { 'cache-control': 'no-store', ...SEC_HEADERS };
   const ip = clientIp(req);
@@ -137,6 +143,7 @@ function voiceRoute(p, req, res) {
 
   if (p === '/stt') {
     if (req.method !== 'POST') { res.writeHead(405, noStore); return res.end(); }
+    tts.warm(); // he just spoke: an answer will have to be said in a moment
     const chunks = []; let size = 0, dead = false;
     req.on('data', (d) => { size += d.length; if (size > 2 * 1024 * 1024) { dead = true; req.destroy(); } else chunks.push(d); });
     req.on('end', () => {
@@ -147,6 +154,7 @@ function voiceRoute(p, req, res) {
     });
     return;
   }
+  if (u.searchParams.get('warm')) { tts.warm(); res.writeHead(204, noStore); return res.end(); } // JC on the PC heard something
   // /say?text=...&lang=bn|en&p=<provider to force, for the voice test>
   const text = (u.searchParams.get('text') || '').slice(0, 500);
   const en = u.searchParams.get('lang') === 'en';
@@ -252,6 +260,7 @@ function relayFrame(buf) {
 function unregister(ws) {
   if (!ws.meta) return;
   phones.delete(ws);
+  if (ws.meta.role === 'phone' && ws.meta.lv) sendJSON(agent, { t: 'lv', from: ws.meta.id, k: 'off' });
   if (ws.meta.role === 'phone' && ws.meta.view && !anyViewer()) sendJSON(agent, { t: 'view', on: false });
   if (helpers.delete(ws)) broadcastPresence();
   if (agent === ws) {
@@ -322,6 +331,15 @@ function route(ws, msg, raw) {
       return;
     }
     if (msg.t === 'ask') return void askOff(ws, msg);
+    if (msg.t === 'lv') { // live talk with JC: this phone's microphone -> PC
+      const k = str(msg.k, 6);
+      if (k === 'on' && !agentLive()) return sendJSON(ws, { t: 'lv', m: { t: 'mode', m: 'clip', g: Number(msg.g) || 0 } });
+      if (k === 'on') ws.meta.lv = true; else if (!ws.meta.lv) return;
+      if (k === 'off') ws.meta.lv = false;
+      const o = { t: 'lv', from: ws.meta.id, k, g: Number(msg.g) || 0 };
+      if (k === 'aud') { o.b = str(msg.b, 90000); o.v = !!msg.v; } else if (msg.s) o.s = str(msg.s, 300);
+      return sendJSON(agent, o);
+    }
     if (msg.t === 'wake') {
       const id = str(msg.id, 40) || crypto.randomBytes(4).toString('hex');
       const mac = str(msg.mac, 40);
@@ -338,6 +356,10 @@ function route(ws, msg, raw) {
     if (msg.t === 'info') {
       agentInfo = cleanInfo(msg);
       return broadcastPresence();
+    }
+    if (msg.t === 'lv') { // JC's voice and words -> only the phone that is talking
+      for (const p of phones) if (p.meta.id === msg.to && p.meta.lv) return sendJSON(p, { t: 'lv', m: msg.m });
+      return;
     }
     if (msg.t === 'clip') {
       const out = { t: 'clip', text: str(msg.text, 30000) };
@@ -359,7 +381,7 @@ function route(ws, msg, raw) {
     if (msg.t === 'jcr') {
       const out = { t: 'jcr', id: str(msg.id, 40), ok: !!msg.ok, say: str(msg.say, 600), ms: Number(msg.ms) || 0 };
       if (voice && tts && phones.size && !out.id.startsWith('ai')) { // start the voice now, the phone asks for it a moment later
-        const line = out.say.split('\n')[0].slice(0, 480);
+        const line = firstPart(out.say.split('\n')[0].slice(0, 480).normalize('NFC'))[0];
         if (line) voice.toSpeak(line).then((sp) => tts.say(sp.speak || line, '')).catch(() => {});
       }
       return phones.forEach((p) => sendJSON(p, out));
@@ -428,7 +450,7 @@ wss.on('connection', (ws, req) => {
         return;
       }
       clearTimeout(authTimer);
-      ws.meta = { role: msg.role, name: str(msg.name, 40) || msg.role };
+      ws.meta = { role: msg.role, name: str(msg.name, 40) || msg.role, id: crypto.randomBytes(6).toString('hex') };
       register(ws);
       return;
     }
