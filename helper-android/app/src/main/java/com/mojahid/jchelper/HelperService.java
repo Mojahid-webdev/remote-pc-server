@@ -43,10 +43,13 @@ public class HelperService extends Service {
     static volatile String status = "Bondho";
     static volatile String lastWake = "";
     static volatile boolean running = false;
+    /** 0 = still trying, 1 = connected with these settings, 2 = refused or wrong settings */
+    static volatile int result = 0;
+    static final String RELOAD = "reload";
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private OkHttpClient client;
-    private WebSocket ws;
+    private volatile WebSocket ws;
     private PowerManager.WakeLock wl;
     private WifiManager.WifiLock wifiLock;
     private long delay = 2000;
@@ -108,6 +111,14 @@ public class HelperService extends Service {
             wifiLock.acquire();
             connect();
             h.postDelayed(keepAlive, 25000);
+        } else if (intent != null && RELOAD.equals(intent.getAction())) {
+            // saved again while running: drop the old connection and use the new settings at once
+            WebSocket old = ws;
+            ws = null;
+            if (old != null) old.cancel();
+            h.removeCallbacks(again);
+            delay = 2000;
+            connect();
         }
         return START_STICKY;
     }
@@ -129,12 +140,16 @@ public class HelperService extends Service {
         }
     };
 
+    private final Runnable again = this::connect;
+
     private void connect() {
         if (stopping) return;
+        lastSeen = 0;
         SharedPreferences p = prefs(this);
         String server = p.getString("server", "").trim();
         String token = p.getString("token", "").trim();
         if (server.isEmpty() || token.isEmpty()) {
+            result = 2;
             setStatus("Setup baki: server ar token dao");
             return;
         }
@@ -145,6 +160,7 @@ public class HelperService extends Service {
         try {
             req = new Request.Builder().url(server).build();
         } catch (Exception e) {
+            result = 2;
             setStatus("Server address bhul");
             return;
         }
@@ -167,6 +183,7 @@ public class HelperService extends Service {
 
             @Override
             public void onMessage(WebSocket w, String text) {
+                if (w != ws) return; // an old connection
                 lastSeen = System.currentTimeMillis();
                 try {
                     JSONObject m = new JSONObject(text);
@@ -174,8 +191,10 @@ public class HelperService extends Service {
                     if ("auth".equals(t)) {
                         if (m.optBoolean("ok")) {
                             delay = 2000;
+                            result = 1;
                             setStatus("Online - Power On er jonno ready");
                         } else {
+                            result = 2;
                             setStatus("Token bhul");
                         }
                     } else if ("wake".equals(t)) {
@@ -219,23 +238,29 @@ public class HelperService extends Service {
 
             @Override
             public void onClosed(WebSocket w, int code, String reason) {
-                retry(code == 4003 ? "Token bhul" : "Disconnected");
+                retry(w, code == 4003 ? "Token bhul" : "Disconnected");
             }
 
             @Override
             public void onFailure(WebSocket w, Throwable t, Response r) {
-                retry("Net nei / server ghumachche");
+                retry(w, "Net nei / server ghumachche");
             }
         });
     }
 
-    private void retry(String why) {
-        if (stopping) return;
+    private void retry(WebSocket w, String why) {
+        h.post(() -> retryNow(w, why));
+    }
+
+    private void retryNow(WebSocket w, String why) {
+        if (stopping || w != ws) return; // closed by a new save: the new connection is already on its way
         ws = null;
+        result = why.startsWith("Token") ? 2 : 0;
         final long d = delay;
         setStatus(why + " - " + (d / 1000) + "s pore abar chesta");
         delay = Math.min(delay * 2, 30000);
-        h.postDelayed(this::connect, d);
+        h.removeCallbacks(again);
+        h.postDelayed(again, d);
     }
 
     static byte[] parseMac(String s) {

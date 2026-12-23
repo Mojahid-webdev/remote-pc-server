@@ -24,10 +24,13 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private EditText eServer, eToken, eName, eMac;
-    private TextView tStatus, tBattery;
+    private TextView tStatus, tBattery, tSaved;
+    private Button bSave;
+    private long savedAt = 0;
+    private String savedClock = "";
     private final Handler h = new Handler(Looper.getMainLooper());
 
-    private static final int BG = Color.rgb(12, 14, 12), FG = Color.rgb(230, 235, 225), ACC = Color.rgb(200, 255, 62);
+    private static final int BG = Color.rgb(12, 14, 12), FG = Color.rgb(230, 235, 225), ACC = Color.rgb(200, 255, 62), BAD = Color.rgb(255, 120, 100);
 
     @Override
     protected void onCreate(Bundle b) {
@@ -60,8 +63,15 @@ public class MainActivity extends Activity {
         eName.setText(p.getString("name", "helper-" + Build.MODEL));
         eMac.setText(p.getString("mac", ""));
 
-        col.addView(button("SAVE + START", true, v -> { save(); start(); }));
-        col.addView(button("STOP", false, v -> stopService(new Intent(this, HelperService.class))));
+        bSave = button("SAVE + START", true, v -> saveClicked());
+        col.addView(bSave);
+        tSaved = text("", 16, FG);
+        tSaved.setPadding(0, dp(10), 0, 0);
+        col.addView(tSaved);
+        col.addView(button("STOP", false, v -> {
+            savedAt = 0;
+            stopService(new Intent(this, HelperService.class));
+        }));
         tBattery = text("", 13, Color.GRAY);
         tBattery.setPadding(0, dp(14), 0, 0);
         col.addView(tBattery);
@@ -74,7 +84,7 @@ public class MainActivity extends Activity {
         setContentView(sv);
 
         handleLink(getIntent());
-        if (!p.getString("token", "").isEmpty()) start();
+        if (!p.getString("token", "").isEmpty() && !HelperService.running) start();
     }
 
     @Override
@@ -97,17 +107,69 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Setup hoye geche", Toast.LENGTH_SHORT).show();
     }
 
-    private void save() {
-        HelperService.prefs(this).edit()
+    /** Checks, saves, connects with the new settings, and says on the screen what came of it. */
+    private void saveClicked() {
+        String server = eServer.getText().toString().trim(), mac = eMac.getText().toString().trim();
+        if (!server.startsWith("wss://") && !server.startsWith("https://")) {
+            notSaved(eServer, "Server wss:// diye shuru hobe");
+            return;
+        }
+        if (eToken.getText().toString().trim().isEmpty()) {
+            notSaved(eToken, "Token dao");
+            return;
+        }
+        if (!mac.isEmpty() && HelperService.parseMac(mac) == null) {
+            notSaved(eMac, "MAC thik na (AA:BB:CC:DD:EE:FF), ba khali rakho");
+            return;
+        }
+        if (!save()) {
+            notSaved(null, "Phone-e lekha gelo na, abar chapo");
+            return;
+        }
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        im.hideSoftInputFromWindow(bSave.getWindowToken(), 0);
+        bSave.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        savedClock = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        savedAt = System.currentTimeMillis();
+        bSave.setText("SAVE HOYECHE \u2713");
+        h.postDelayed(() -> bSave.setText("SAVE + START"), 3000);
+        HelperService.result = 0;
+        start();
+        showSaved();
+    }
+
+    private void notSaved(EditText field, String why) {
+        savedAt = 0;
+        tSaved.setTextColor(BAD);
+        tSaved.setText("\u2717 Save hoyni: " + why);
+        if (field != null) {
+            field.setError(why);
+            field.requestFocus();
+        }
+    }
+
+    private void showSaved() {
+        if (savedAt == 0) return;
+        String s = "\u2713 Save hoyeche (" + savedClock + ")\n";
+        int r = HelperService.result;
+        tSaved.setTextColor(r == 2 ? BAD : ACC);
+        if (r == 1) s += "\u2713 Server-er sathe connect hoyeche";
+        else if (r == 2) s += "\u2717 Kintu connect hoyni: " + HelperService.status;
+        else s += System.currentTimeMillis() - savedAt > 60000 ? "Ekhono connect hoyni, abar chesta cholche" : "Connect hochche... (server ghumale 1 minute lagte pare)";
+        tSaved.setText(s);
+    }
+
+    private boolean save() {
+        return HelperService.prefs(this).edit()
                 .putString("server", eServer.getText().toString().trim())
                 .putString("token", eToken.getText().toString().trim())
                 .putString("name", eName.getText().toString().trim())
                 .putString("mac", eMac.getText().toString().trim())
-                .apply();
+                .commit();
     }
 
     private void start() {
-        Intent i = new Intent(this, HelperService.class);
+        Intent i = new Intent(this, HelperService.class).setAction(HelperService.RELOAD);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
         else startService(i);
     }
@@ -148,6 +210,7 @@ public class MainActivity extends Activity {
             String s = HelperService.status;
             if (!HelperService.lastWake.isEmpty()) s += "\nShesh Power On: " + HelperService.lastWake;
             tStatus.setText(s);
+            showSaved();
             PowerManager pm = getSystemService(PowerManager.class);
             boolean free = Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(getPackageName());
             tBattery.setText(free ? "Battery restriction: bondho ✓" : "Battery restriction: CHALU - niche chape bondho koro, na hole phone ghumale app bondho hobe");
