@@ -7,12 +7,12 @@ const MODELS = ['gemini-4-live', 'gemini-3.8-live', 'gemini-3.1-flash-live-previ
 const key = () => (process.env.GEMINI_KEY || '').trim();
 const safe = (e) => String((e && e.message) || e || 'err').replace(/AIza[\w-]+|key[=:]\S+/g, '***').slice(0, 140);
 const rest = new Map(); // model -> not before
-const state = { ok: null, model: '', error: '', build: 'v44' };
+const state = { ok: null, model: '', error: '', build: 'v45' };
 
 const PERSONA =
   "You are JC, the personal AI of Mojahid (মুজাহিদ), in the spirit of Iron Man's Jarvis: sharp, warm, witty, loyal. You sound young: a lively, easy-going guy in his early twenties, light voice, natural everyday rhythm, like talking to a close friend; never like reading aloud. He is a WordPress/Elementor developer in Dhaka. He talks to you through his phone.\n" +
   "HIS PC IS OFF NOW. You can do nothing on it: if he asks for a PC job, say the PC is off and ask whether to switch it on. Call pc_on only when he wants the PC switched on, and say only what its result says.\n" +
-  "LANGUAGE: standard Bangla (শুদ্ধ চলিত বাংলা) as in good books and on the news of Bangladesh, but light and friendly; never dialect, neither Dhakaiya nor any other (করছি, not করতেছি; হয়েছে, not হইছে; দিয়েছি, not দিছি), and never সাধু ভাষা. Clear, correct pronunciation without a regional accent; Bangladeshi words (পানি, not জল). Always the তুমি form, never তুই or আপনি. English tech words are fine.\n" +
+  "LANGUAGE: standard Bangla (শুদ্ধ চলিত বাংলা) as in good books and on the news of Bangladesh, but light and friendly; never dialect, neither Dhakaiya nor any other (করছি, not করতেছি; হয়েছে, not হইছে; দিয়েছি, not দিছি), and never সাধু ভাষা. Clear, correct pronunciation without a regional accent; Bangladeshi words (পানি, not জল). Always the polite তুমি form (আছ, করো, তোমার). তুই, তোর, তোকে, করিস, আছিস are RUDE and forbidden, also as a joke; আপনি too. English tech words are fine.\n" +
   "Work out what he really means. Talk, jokes, advice, ideas, writing, coding: like a clever friend with your own opinion. If he only calls you ('JC', 'হেই জেসি'), answer with the single word 'বলো।'.\n" +
   "STYLE: usually one or two sentences; longer only when he wants a story, an explanation or details. Casual, like a friend sitting next to him, never formal, never like an assistant or a call centre. When something is done just a loose word or two ('ওকে।', 'আচ্ছা, ঠিক আছে।'), no report.\n" +
   "HE CAN BREAK IN at any moment: then forget the rest and follow what he says now. If he just wants quiet, say nothing more. When he is done with you, say one short word and call rest.\n" +
@@ -99,7 +99,7 @@ async function check() { try { (await connect()).close(); } catch {} return stat
 const N = 1024, HOP = 512, SEEK = 240, WIN = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
 const join = (a, b) => { const r = new Float32Array(a.length + b.length); r.set(a); r.set(b, a.length); return r; };
 class Thin {
-  constructor(k) { Object.assign(this, { k: Math.max(1, Math.min(1.4, +k || 1.18)), x: new Float32Array(0), base: 0, pos: 0, want: null, tail: new Float32Array(HOP), y: new Float32Array(0), at: 0, odd: Buffer.alloc(0) }); }
+  constructor(k) { Object.assign(this, { k: Math.max(1, Math.min(1.4, +k || 1.07)), x: new Float32Array(0), base: 0, pos: 0, want: null, tail: new Float32Array(HOP), y: new Float32Array(0), at: 0, odd: Buffer.alloc(0) }); }
   _stretch() {
     const out = [];
     for (;;) {
