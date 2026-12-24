@@ -1057,10 +1057,10 @@ const CLOSING = /^\s*(ok |ওকে )?(thik ache|ঠিক আছে|ar kichu na
 
 function hfSetDot(force) {
   const b = $('#jcMic'); if (!b) return;
-  const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size || lv.busy > Date.now()) ? 'busy' : mic || sr ? 'on' : 'wait';
+  const st = !hfOn ? 'off' : hfSpeaking ? 'talk' : hfHearing ? 'hear' : (vadBusy || jcTurns.size || lv.busy > Date.now()) ? 'busy' : (mic && mic.live) || sr ? 'on' : 'wait';
   if (b.dataset.st === st && force !== true) return;
   b.dataset.st = st; b.setAttribute('aria-pressed', String(hfOn));
-  $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'মাইক চালু হচ্ছে…' }[st] + (cfg.jcPrivate ? ' · গোপন মোড' : '');
+  $('#jcState').textContent = { off: 'JC বন্ধ আছে', talk: 'JC বলছে…', hear: 'তোমার কথা শুনছি…', busy: 'কাজ করছি…', on: 'বলো, শুনছি', wait: 'একটু দাঁড়াও, মাইক খুলছে…' }[st] + (cfg.jcPrivate ? ' · গোপন মোড' : '');
   $('#jcTog').textContent = hfOn ? 'বন্ধ করো' : 'চালু করো';
 }
 function handsFree(on) {
@@ -1118,14 +1118,15 @@ async function startRec() {
   let stream = null, ctx = null;
   const drop = () => { try { stream.getTracks().forEach((t) => t.stop()); } catch {} try { ctx.close(); } catch {} };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    if (!live()) return drop();
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     ctx.resume().catch(() => {});
-    const src = ctx.createMediaStreamSource(stream), clip = listener(ctx.sampleRate), talk = lvListener(ctx.sampleRate), hear = (x) => (lv.mode ? talk(x) : clip(x));
+    const mod = ctx.audioWorklet ? ctx.audioWorklet.addModule('mic.js').then(() => true, () => false) : Promise.resolve(false); // both at once: the mic is ready sooner
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (!live()) return drop();
+    const src = ctx.createMediaStreamSource(stream), clip = listener(ctx.sampleRate), talk = lvListener(ctx.sampleRate), hear = (x) => { if (mic && !mic.live && x.some((v) => v)) micLive(); (lv.mode ? talk : clip)(x); };
     let node;
     try { // own audio thread: no lost syllables while the PC screen is being drawn
-      await ctx.audioWorklet.addModule('mic.js');
+      if (!await mod) throw 0;
       node = new AudioWorkletNode(ctx, 'mic'); node.port.onmessage = (e) => hear(e.data);
     } catch { node = ctx.createScriptProcessor(4096, 1, 1); node.onaudioprocess = (e) => hear(e.inputBuffer.getChannelData(0)); }
     if (!live()) return drop();
@@ -1134,6 +1135,14 @@ async function startRec() {
     stream.getTracks()[0].onended = () => { stopRec(); setTimeout(micMode, 800); }; // a phone call took the mic
   } catch { drop(); toast('মাইকের অনুমতি দাও', 3000); handsFree(false); }
   finally { micOpening = false; hfSetDot(); if (!mic && live()) setTimeout(micMode, 0); }
+}
+function micLive() { // real sound arrives only now: what he says before this moment is lost, so tell him
+  mic.live = true; hfSetDot(); if (hfSpeaking) return;
+  buzz(25);
+  try {
+    const c = mic.ctx, o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+    o.frequency.value = 880; g.gain.setValueAtTime(0.06, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09); o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 0.1);
+  } catch {}
 }
 /* returns a function that gets raw mic blocks and cuts them into utterances */
 function listener(rate) {

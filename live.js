@@ -7,7 +7,7 @@ const MODELS = ['gemini-4-live', 'gemini-3.8-live', 'gemini-3.1-flash-live-previ
 const key = () => (process.env.GEMINI_KEY || '').trim();
 const safe = (e) => String((e && e.message) || e || 'err').replace(/AIza[\w-]+|key[=:]\S+/g, '***').slice(0, 140);
 const rest = new Map(); // model -> not before
-const state = { ok: null, model: '', error: '', build: 'v45' };
+const state = { ok: null, model: '', error: '', build: 'v46' };
 
 const PERSONA =
   "You are JC, the personal AI of Mojahid (মুজাহিদ), in the spirit of Iron Man's Jarvis: sharp, warm, witty, loyal. You sound young: a lively, easy-going guy in his early twenties, light voice, natural everyday rhythm, like talking to a close friend; never like reading aloud. He is a WordPress/Elementor developer in Dhaka. He talks to you through his phone.\n" +
