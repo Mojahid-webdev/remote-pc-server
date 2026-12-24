@@ -315,6 +315,7 @@ async function askOff(ws, msg) {
 
 function route(ws, msg, raw) {
   const { role } = ws.meta;
+  if (msg.t === 'ping') ws.hb = true;
   if (msg.t === 'ping') return sendJSON(ws, { t: 'pong', ts: msg.ts });
 
   if (role === 'phone') {
@@ -436,7 +437,9 @@ wss.on('connection', (ws, req) => {
     if (!ws.meta) ws.close(4001, 'auth timeout');
   }, 5000);
 
+  ws.seen = Date.now();
   ws.on('message', (data, isBinary) => {
+    ws.seen = Date.now();
     if (isBinary) {
       // only the authenticated agent may send binary (screen frames)
       if (ws.meta && ws.meta.role === 'agent') relayFrame(data);
@@ -496,5 +499,15 @@ setInterval(() => {
     try { ws.ping(); } catch {}
   });
 }, 8000).unref();
+
+// a power cut leaves the connection open, and a proxy on the way may even answer the pings above.
+// So the PC and the helper say something themselves; silence = gone.
+setInterval(() => {
+  const now = Date.now();
+  wss.clients.forEach((ws) => {
+    const max = !ws.hb || !ws.meta ? 0 : ws.meta.role === 'agent' ? 16000 : ws.meta.role === 'helper' ? 60000 : 0;
+    if (max && now - ws.seen > max) { unregister(ws); try { ws.terminate(); } catch {} }
+  });
+}, 2000).unref();
 
 server.listen(PORT, '0.0.0.0', () => console.log(`relay listening on :${PORT}`));

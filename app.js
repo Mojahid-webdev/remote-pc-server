@@ -44,7 +44,7 @@ function toast(msg, ms = 2400) {
 }
 
 /* ================= connection ================= */
-let ws = null, authed = false, retry = 1000, pingTimer = 0, wakePending = 0, sid = '';
+let ws = null, authed = false, retry = 1000, pingTimer = 0, sid = '', lastRx = 0;
 const state = { agent: false, agentName: '', helpers: [], info: null };
 
 function showLogin(msg) {
@@ -61,19 +61,22 @@ function connect() {
   try { ws && ws.close(); } catch {}
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   sid = Math.random().toString(36).slice(2, 10);
+  lastRx = performance.now();
   wasViewing = false;
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   const mine = ws;
   ws.onopen = () => mine.send(JSON.stringify({ t: 'auth', token, role: 'phone', name: 'phone' }));
   ws.onmessage = (e) => {
+    if (mine !== ws) return;
+    lastRx = performance.now();
     if (typeof e.data !== 'string') return onFrame(e.data);
     let m; try { m = JSON.parse(e.data); } catch { return; }
     onMsg(m);
   };
   ws.onclose = (ev) => {
     if (mine !== ws) return;
-    authed = false; lvReset();
+    authed = false; state.agent = false; lvReset();
     clearInterval(pingTimer);
     clearScreen();
     renderStatus();
@@ -84,6 +87,14 @@ function connect() {
   };
   ws.onerror = () => {};
 }
+/* the net can die without a word (power cut, wifi gone): no answer for 11 s = connect again, never show an old "PC on" */
+setInterval(() => {
+  if (!token || !ws || ws.readyState > 1 || document.visibilityState !== 'visible') return;
+  if (performance.now() - lastRx < (authed ? 11000 : 12000)) return;
+  authed = false; state.agent = false; lvReset(); clearInterval(pingTimer); clearScreen(); renderStatus();
+  retry = 1000; connect();
+}, 1000);
+addEventListener('online', () => { if (token && !authed) { retry = 1000; connect(); } });
 function tx(o) { if (ws && ws.readyState === 1 && authed) ws.send(JSON.stringify(o)); }
 
 let lat = null;
@@ -107,7 +118,8 @@ function onMsg(m) {
       if (state.info && typeof state.info.priv === 'boolean' && cfg.jcPrivate !== state.info.priv) { cfg.jcPrivate = state.info.priv; saveCfg(); hfSetDot(true); }
       lvSync();
       autoMac(); renderStatus(); renderAdapters(); sendView();
-      if (!was && state.agent && wakePending) { wakePending = 0; toast('PC is online ✓', 3500); buzz([30, 40, 30]); if (typeof jcAdd === 'function') jcAdd('jc', 'পিসি চালু হয়েছে।'); }
+      if (!was && state.agent) { pwUp(); renderStatus(); }
+      if (pw.on && !state.agent && pw.helpers === 0 && state.helpers.length) pwSend();
       break;
     }
     case 'cur': moveCur(m.x, m.y); break;
@@ -116,10 +128,12 @@ function onMsg(m) {
     case 'lv': lvMsg(m.m || {}); break;
     case 'clip': onClip(m.text); break;
     case 'wake_sent':
-      toast(m.helpers ? `Wake sent via ${m.helpers} helper${m.helpers > 1 ? 's' : ''}…` : 'No helper online. Open Termux on the helper phone.', 3500);
-      if (!m.helpers && typeof jcAdd === 'function') jcAdd('jc', 'হেল্পার ফোন অনলাইনে নেই, তাই পিসি চালু করতে পারলাম না।');
+      if (!pw.on) break;
+      if (!m.helpers && pw.helpers !== 0) jcAdd('jc', 'হেল্পার এখনও অনলাইনে নেই। এলেই নিজে থেকে সিগন্যাল পাঠাব।');
+      pw.helpers = m.helpers; if (!m.helpers) pw.ack = false; renderStatus();
       break;
     case 'wake_ack':
+      if (m.ok && pw.on) { pw.ack = true; renderStatus(); }
       if (!m.ok) toast(`${m.name}: ${m.error || 'wake failed'}`, 3500);
       break;
   }
@@ -134,7 +148,8 @@ function autoMac() {
 }
 function renderStatus() {
   $('#pcDot').classList.toggle('on', state.agent);
-  $('#pcLabel').textContent = state.agent ? ('PC ' + (state.agentName || 'ONLINE')).toUpperCase().slice(0, 14) : 'PC OFF';
+  $('#pcDot').classList.toggle('wait', pw.on && !state.agent);
+  $('#pcLabel').textContent = !authed ? 'CHECKING…' : pw.on && !state.agent ? `STARTING ${Math.round((Date.now() - pw.t0) / 1000)}s` : state.agent ? ('PC ' + (state.agentName || 'ONLINE')).toUpperCase().slice(0, 14) : 'PC OFF';
   $('#pcLabel').parentElement.classList.toggle('ok', state.agent);
   const h = state.helpers.length;
   $('#hlpLabel').textContent = `${h} HLP`;
@@ -142,6 +157,51 @@ function renderStatus() {
   $('#lat').textContent = authed ? `${lat == null ? '--' : lat + 'ms'}` : 'OFF';
   $('#lat').classList.toggle('ok', authed);
   updateEmpty();
+}
+
+/* ===== PC on: signal -> starting (seconds) -> on. Sent again every 20 s until the PC is there, also when the helper comes online late ===== */
+const pw = { on: false, t0: 0, sent: 0, helpers: -1, ack: false, asked: 0, up: 0, say: null, timer: 0 };
+function pwSend() { pw.sent = Date.now(); tx({ t: 'wake', mac: normMac(cfg.mac), id: String(pw.sent) }); }
+function pcOn(say) {
+  if (state.agent) { tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) }); return toast('PC is already on ✓', 3000); }
+  Object.assign(pw, { on: true, t0: Date.now(), helpers: -1, ack: false, asked: Date.now(), up: 0, say });
+  pwSend(); clearInterval(pw.timer); pw.timer = setInterval(pwTick, 1000); renderStatus();
+}
+function pwTick() {
+  if (!pw.on) return clearInterval(pw.timer);
+  const now = Date.now();
+  if (now - pw.t0 > 180000) {
+    pw.on = false; clearInterval(pw.timer); renderStatus(); buzz([200, 100, 200]);
+    const no = pw.helpers > 0 ? 'সিগন্যাল গেছে, কিন্তু পিসি চালু হয়নি। কারেন্ট আর ল্যান ক্যাবল দেখো।' : 'হেল্পার অনলাইনে আসেনি, তাই পিসি চালু করা গেল না। বাসার ওয়াইফাই আর হেল্পার দেখো।';
+    toast('PC did not start', 5000); return (pw.say || ((t) => jcAdd('jc', t)))(no);
+  }
+  if (now - pw.sent > (pw.helpers > 0 ? 20000 : 5000)) pwSend();
+  renderStatus();
+}
+function pwText() {
+  const sec = Math.round((Date.now() - pw.t0) / 1000), usual = LS.get('bootSec') | 0;
+  if (pw.helpers === 0) return `WAITING FOR HELPER… ${sec}s`;
+  if (!pw.ack) return `SENDING SIGNAL… ${sec}s`;
+  return `SIGNAL SENT ✓ PC STARTING… ${sec}s` + (usual ? ` (usually ${usual}s)` : '');
+}
+function pwUp() { // the PC is on, long before its monitor shows a picture
+  const now = Date.now();
+  if (!pw.asked || now - pw.asked > 900000) return;
+  if (pw.on) LS.set('bootSec', String(Math.round((now - pw.t0) / 1000)));
+  pw.on = false; pw.asked = 0; pw.up = now; clearInterval(pw.timer);
+  toast('PC IS ON ✓', 6000); buzz([80, 60, 80, 60, 200]); chime();
+  jcAdd('jc', 'পিসি চালু হয়ে গেছে।'); setTimeout(renderStatus, 12100);
+}
+function chime() { // two soft notes
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    [660, 990].forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * 0.18;
+      o.frequency.value = f; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      o.connect(g).connect(c.destination); o.start(t); o.stop(t + 0.4);
+    });
+    setTimeout(() => c.close().catch(() => {}), 1200);
+  } catch {}
 }
 
 /* ================= live PC screen ================= */
@@ -198,7 +258,8 @@ function updateEmpty() {
   const el = $('#scrEmpty');
   let txt = '';
   if (!authed) txt = 'CONNECTING…';
-  else if (!state.agent) txt = 'PC OFFLINE';
+  else if (!state.agent) txt = pw.on ? pwText() : 'PC OFFLINE';
+  else if (!frame && Date.now() - pw.up < 12000) txt = 'PC IS ON ✓';
   else if (!cfg.live) txt = 'SCREEN OFF';
   else if (!frame) txt = 'WAITING FOR PC SCREEN…';
   el.textContent = txt;
@@ -869,10 +930,8 @@ function jcIsPowerOn(q) {
 }
 function jcWake() {
   if (!normMac(cfg.mac)) return jcLocal('পিসির ম্যাক অ্যাড্রেস সেভ নেই। পিসি একবার চালু করে অ্যাপে ঢুকলে নিজেই সেভ হয়।');
-  tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) });
-  wakePending = Date.now();
-  jcLocal('পিসি চালু করার সিগন্যাল পাঠালাম। এক-দুই মিনিটের মধ্যে অন হলে জানাব।');
-  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; jcLocal('পিসি এখনও অফলাইন। বায়োস ওয়েক-অন-ল্যান, ল্যান ক্যাবল আর হেল্পার ফোন চেক করো।'); } }, 90000);
+  pcOn(jcLocal);
+  jcLocal('ওকে, পিসি চালু করছি। চালু হলেই জানাব।');
 }
 /* light replies that work with the PC OFF (no agent, no AI needed) — wake word, greeting, time */
 function jcOffline(q) {
@@ -1222,8 +1281,7 @@ function lvMsg(m) {
 }
 function lvPcOn() { // he asked JC to switch the PC on; JC itself says so, here only the signal
   if (!normMac(cfg.mac)) return jcAdd('jc', 'পিসির ম্যাক অ্যাড্রেস সেভ নেই। পিসি একবার চালু করে অ্যাপে ঢুকলে নিজেই সেভ হয়।');
-  tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) }); wakePending = Date.now();
-  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; jcAdd('jc', 'পিসি এখনও অফলাইন।'); } }, 90000);
+  pcOn(null);
 }
 function lvPlay(b64) {
   const c = lv.ctx; if (!c) return;
@@ -1386,10 +1444,8 @@ $$('[data-power]').forEach((btn) => btn.addEventListener('click', () => {
 }));
 $('[data-wake]').addEventListener('click', () => {
   if (!normMac(cfg.mac)) { closeSheets(); return toast('MAC not saved yet. Turn the PC on once; it is detected and saved automatically.', 4500); }
-  tx({ t: 'wake', mac: normMac(cfg.mac), id: String(Date.now()) });
-  wakePending = Date.now();
+  pcOn(null);
   closeSheets();
-  setTimeout(() => { if (wakePending && Date.now() - wakePending > 85000) { wakePending = 0; toast('PC still offline. Check BIOS Wake-on-LAN + LAN cable.', 5000); } }, 90000);
 });
 
 /* settings */
@@ -1440,6 +1496,7 @@ document.addEventListener('visibilitychange', () => {
   micMode();
   if (document.visibilityState === 'visible') {
     keepAwake();
+    lastRx = Math.max(lastRx, performance.now() - 6000); tx({ t: 'ping', ts: performance.now() }); // 5 s to answer
     if (token && (!ws || ws.readyState > 1)) { retry = 1000; connect(); }
   }
   sendView();
