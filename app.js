@@ -54,6 +54,25 @@ function showLogin(msg) {
 }
 function showApp() { $('#login').hidden = true; $('#app').hidden = false; }
 
+/* back from another app: Android has usually cut the line meanwhile. Join again at once and keep the last picture; say CONNECTING only if that takes long */
+let quietTill = 0;
+const isQuiet = () => document.visibilityState !== 'visible' || Date.now() < quietTill;
+function lineLost() {
+  authed = false; lvReset(); clearInterval(pingTimer);
+  if (!isQuiet()) { state.agent = false; clearScreen(); }
+  renderStatus();
+}
+function cameBack() {
+  quietTill = Date.now() + 6000;
+  setTimeout(() => { if (!isQuiet() && !authed) { state.agent = false; clearScreen(); renderStatus(); } }, 6100);
+  if (!token) return;
+  if (!ws || ws.readyState !== 1 || !authed) { retry = 1000; return connect(); }
+  const t = performance.now(), mine = ws;
+  lastRx = Math.max(lastRx, t - 6000);
+  tx({ t: 'ping', ts: t });
+  setTimeout(() => { if (ws === mine && lastRx < t && document.visibilityState === 'visible') { lineLost(); retry = 1000; connect(); } }, 1500); // open but dead
+}
+
 function connect() {
   if (!token) return showLogin();
   showApp();
@@ -76,10 +95,7 @@ function connect() {
   };
   ws.onclose = (ev) => {
     if (mine !== ws) return;
-    authed = false; state.agent = false; lvReset();
-    clearInterval(pingTimer);
-    clearScreen();
-    renderStatus();
+    lineLost();
     if (ev.code === 4003) { token = ''; LS.set('token', ''); return showLogin('Wrong token. Try again.'); }
     if (ev.code === 4029) toast('Too many wrong tries. Wait 15 min.', 4000);
     connect.t = setTimeout(connect, retry);
@@ -91,7 +107,7 @@ function connect() {
 setInterval(() => {
   if (!token || !ws || ws.readyState > 1 || document.visibilityState !== 'visible') return;
   if (performance.now() - lastRx < (authed ? 11000 : 12000)) return;
-  authed = false; state.agent = false; lvReset(); clearInterval(pingTimer); clearScreen(); renderStatus();
+  lineLost();
   retry = 1000; connect();
 }, 1000);
 addEventListener('online', () => { if (token && !authed) { retry = 1000; connect(); } });
@@ -149,7 +165,7 @@ function autoMac() {
 function renderStatus() {
   $('#pcDot').classList.toggle('on', state.agent);
   $('#pcDot').classList.toggle('wait', pw.on && !state.agent);
-  $('#pcLabel').textContent = !authed ? 'CHECKING…' : pw.on && !state.agent ? `STARTING ${Math.round((Date.now() - pw.t0) / 1000)}s` : state.agent ? ('PC ' + (state.agentName || 'ONLINE')).toUpperCase().slice(0, 14) : 'PC OFF';
+  $('#pcLabel').textContent = !authed && !isQuiet() ? 'CHECKING…' : pw.on && !state.agent ? `STARTING ${Math.round((Date.now() - pw.t0) / 1000)}s` : state.agent ? ('PC ' + (state.agentName || 'ONLINE')).toUpperCase().slice(0, 14) : 'PC OFF';
   $('#pcLabel').parentElement.classList.toggle('ok', state.agent);
   const h = state.helpers.length;
   $('#hlpLabel').textContent = `${h} HLP`;
@@ -257,7 +273,7 @@ function clearScreen() {
 function updateEmpty() {
   const el = $('#scrEmpty');
   let txt = '';
-  if (!authed) txt = 'CONNECTING…';
+  if (!authed && !isQuiet()) txt = 'CONNECTING…';
   else if (!state.agent) txt = pw.on ? pwText() : 'PC OFFLINE';
   else if (!frame && Date.now() - pw.up < 12000) txt = 'PC IS ON ✓';
   else if (!cfg.live) txt = 'SCREEN OFF';
@@ -1496,8 +1512,7 @@ document.addEventListener('visibilitychange', () => {
   micMode();
   if (document.visibilityState === 'visible') {
     keepAwake();
-    lastRx = Math.max(lastRx, performance.now() - 6000); tx({ t: 'ping', ts: performance.now() }); // 5 s to answer
-    if (token && (!ws || ws.readyState > 1)) { retry = 1000; connect(); }
+    cameBack();
   }
   sendView();
 });

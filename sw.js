@@ -1,6 +1,6 @@
 'use strict';
 // network-first service worker: keeps the app installable and loadable offline-ish
-const CACHE = "rpc-v47";
+const CACHE = "rpc-v48";
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'mic.js', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {
